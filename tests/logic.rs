@@ -3,7 +3,7 @@ use common::*;
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
-use freeplay::fit::{Need, RAM_RESERVE, VRAM_RESERVE, margin, suggest};
+use freeplay::fit::{Gives, Need, RAM_RESERVE, VRAM_RESERVE, margin, suggest};
 use freeplay::games::{Game, Store, Weight};
 use freeplay::live::Live;
 use freeplay::model::Kind;
@@ -96,6 +96,26 @@ fn asks_work_apps_only_when_nothing_else_is_enough_and_admits_defeat() {
     let r = suggest(&s, need(31 * GB, 0), &HashSet::new());
     assert!(!r.after.fits());
     assert!(r.close.len() <= 3 && !r.close.contains(&"code.exe".into()), "{:?}", r.close);
+}
+
+#[test]
+fn memory_counted_in_several_apps_is_not_given_back_twice() {
+    let mut r = raw();
+    // The programs say 4.4 GB between them, the card says 2.2.
+    r.gpu.as_mut().unwrap().used = 2200 * MB;
+    let s = build(&r);
+    let gives = Gives::of(&s);
+    let apps = s.families.iter().filter(|f| f.kind == Kind::App);
+    let all: i64 = apps.map(|f| gives.back(f).vram).sum();
+    assert!((all - s.vram.apps as i64).abs() < 100, "{all} of {}", s.vram.apps);
+    // Chrome looks like 1.5 GB and gives half. Trusting the 1.5 would promise room that is not there.
+    let short = need(GB, 16 * GB - 2200 * MB - VRAM_RESERVE + GB);
+    let r = suggest(&s, short, &HashSet::new());
+    assert!(r.close.len() > 1, "{:?}", r.close);
+    // The headline and the drawing have to agree on what is left.
+    let drawn: u64 = freeplay::ui::ready::blocks(&s, &s.vram, |f| f.vram, |k| r.close.iter().any(|c| c == k), None).iter().map(|b| b.size).sum();
+    let left = (16 * GB - drawn - short.vram - VRAM_RESERVE) as i64;
+    assert!((left - r.after.vram).abs() < 100, "drawn {left}, said {}", r.after.vram);
 }
 
 #[test]

@@ -86,11 +86,8 @@ impl App {
             self.touched = false;
         }
         let now = fit::margin(s, need);
-        let with = |out: &std::collections::BTreeSet<String>| out.iter().filter_map(|k| s.family(k)).fold(now, |m, f| Margin {
-            ram: m.ram + f.ram as i64,
-            commit: m.commit + f.commit as i64,
-            vram: m.vram + if s.own_vram().is_some() { f.vram as i64 } else { 0 },
-        });
+        let gives = fit::Gives::of(s);
+        let with = |out: &std::collections::BTreeSet<String>| out.iter().filter_map(|k| s.family(k)).fold(now, |m, f| m.plus(gives.back(f)));
         let mut after = with(&self.out);
         // Other programs come and go while the page is open. The suggestion follows, the user's own marks do not.
         if !self.touched && (now.fits() && !self.out.is_empty() || !after.fits()) {

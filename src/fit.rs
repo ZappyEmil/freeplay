@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use serde::{Deserialize, Serialize};
 
 use crate::fmt::GB;
-use crate::model::{Family, Snapshot};
+use crate::model::{Family, Kind, Snapshot};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Need {
@@ -45,16 +45,31 @@ impl Margin {
     pub fn fits(&self) -> bool {
         self.ram >= 0 && self.commit >= 0 && self.vram >= 0
     }
-    fn plus(self, f: &Family) -> Self {
-        Self {
-            ram: self.ram + f.ram as i64,
-            commit: self.commit + f.commit as i64,
-            vram: self.vram + f.vram as i64,
-        }
+    pub fn plus(self, o: Self) -> Self {
+        Self { ram: self.ram + o.ram, commit: self.commit + o.commit, vram: self.vram + o.vram }
     }
     /// Total shortage. A gigabyte counts the same whatever kind it is.
     fn lack(&self) -> i64 {
         [self.ram, self.commit, self.vram].iter().map(|v| (-v).max(0)).sum()
+    }
+}
+
+/// What closing an app gives back. Windows can count the same memory in several apps, and then the
+/// apps add up to more than is in use. Each is scaled down, just as in the drawing.
+pub struct Gives([f64; 3]);
+
+impl Gives {
+    pub fn of(s: &Snapshot) -> Self {
+        let scale = |used: u64, get: fn(&Family) -> u64| {
+            let sum: u64 = s.families.iter().filter(|f| f.kind == Kind::App).map(get).sum();
+            if sum > used { used as f64 / sum as f64 } else { 1.0 }
+        };
+        let vram = if s.own_vram().is_some() { scale(s.vram.apps, |f| f.vram) } else { 0.0 };
+        Self([scale(s.ram.apps, |f| f.ram), scale(s.commit.apps, |f| f.commit), vram])
+    }
+    pub fn back(&self, f: &Family) -> Margin {
+        let x = |v: u64, k: f64| (v as f64 * k) as i64;
+        Margin { ram: x(f.ram, self.0[0]), commit: x(f.commit, self.0[1]), vram: x(f.vram, self.0[2]) }
     }
 }
 
@@ -87,8 +102,9 @@ pub fn suggest(s: &Snapshot, need: Need, keep: &HashSet<String>) -> Suggestion {
     }
     // Nothing makes it fit. Closing everything would be a lot of bother for no result, so only
     // the few that give most are suggested, and never work.
+    let gives = Gives::of(s);
     let few: Vec<&Family> = gentle.close.iter().take(3).filter_map(|k| s.family(k)).collect();
-    Suggestion { close: few.iter().map(|f| f.key.clone()).collect(), after: few.iter().fold(margin(s, need), |m, f| m.plus(f)) }
+    Suggestion { close: few.iter().map(|f| f.key.clone()).collect(), after: few.iter().fold(margin(s, need), |m, f| m.plus(gives.back(f))) }
 }
 
 fn search(s: &Snapshot, need: Need, keep: &HashSet<String>, work: bool) -> Suggestion {
@@ -96,25 +112,27 @@ fn search(s: &Snapshot, need: Need, keep: &HashSet<String>, work: bool) -> Sugge
     if start.fits() {
         return Suggestion { close: vec![], after: start };
     }
-    let mut pool: Vec<&Family> = s
+    let gives = Gives::of(s);
+    let mut pool: Vec<(&Family, Margin)> = s
         .families
         .iter()
         .filter(|f| f.closable() && !keep.contains(&f.key) && (work || !f.is_work()))
+        .map(|f| (f, gives.back(f)))
         // Only apps that help with what is actually missing.
-        .filter(|f| start.lack() - start.plus(f).lack() > (0.05 * GB) as i64)
+        .filter(|f| start.lack() - start.plus(f.1).lack() > (0.05 * GB) as i64)
         .collect();
-    pool.sort_by_key(|f| std::cmp::Reverse(start.lack() - start.plus(f).lack()));
+    pool.sort_by_key(|f| std::cmp::Reverse(start.lack() - start.plus(f.1).lack()));
     pool.truncate(22);
 
     // Fewest first. Among equals: spare work, prefer apps with a window to close, then the smallest.
     for k in 1..=pool.len().min(4) {
         let mut best: Option<(u64, Vec<usize>)> = None;
         combos(pool.len(), k, &mut |ix| {
-            let m = ix.iter().fold(start, |m, i| m.plus(pool[*i]));
+            let m = ix.iter().fold(start, |m, i| m.plus(pool[*i].1));
             if m.fits() {
                 let cost = ix
                     .iter()
-                    .map(|i| pool[*i].commit + if pool[*i].is_work() { 1 << 40 } else { 0 } + if pool[*i].windowed { 0 } else { 2 << 30 })
+                    .map(|i| pool[*i].0.commit + if pool[*i].0.is_work() { 1 << 40 } else { 0 } + if pool[*i].0.windowed { 0 } else { 2 << 30 })
                     .sum();
                 if best.as_ref().is_none_or(|b| cost < b.0) {
                     best = Some((cost, ix.to_vec()));
@@ -131,10 +149,10 @@ fn search(s: &Snapshot, need: Need, keep: &HashSet<String>, work: bool) -> Sugge
     while !m.fits() {
         let next = (0..pool.len())
             .filter(|i| !chosen.contains(i))
-            .max_by_key(|i| m.lack() - m.plus(pool[*i]).lack());
+            .max_by_key(|i| m.lack() - m.plus(pool[*i].1).lack());
         match next {
-            Some(i) if m.plus(pool[i]).lack() < m.lack() => {
-                m = m.plus(pool[i]);
+            Some(i) if m.plus(pool[i].1).lack() < m.lack() => {
+                m = m.plus(pool[i].1);
                 chosen.push(i);
             }
             _ => break,
@@ -143,10 +161,10 @@ fn search(s: &Snapshot, need: Need, keep: &HashSet<String>, work: bool) -> Sugge
     done(start, &pool, &chosen)
 }
 
-fn done(start: Margin, pool: &[&Family], ix: &[usize]) -> Suggestion {
+fn done(start: Margin, pool: &[(&Family, Margin)], ix: &[usize]) -> Suggestion {
     Suggestion {
-        close: ix.iter().map(|i| pool[*i].key.clone()).collect(),
-        after: ix.iter().fold(start, |m, i| m.plus(pool[*i])),
+        close: ix.iter().map(|i| pool[*i].0.key.clone()).collect(),
+        after: ix.iter().fold(start, |m, i| m.plus(pool[*i].1)),
     }
 }
 

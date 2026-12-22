@@ -333,7 +333,9 @@ impl App {
                 text(ui, r.right_center(), Align2::RIGHT_CENTER, &if f.vram > MB { gb(f.vram) } else { "–".into() }, medium(15.0), TEXT);
             }
         }
-        let (ram, vram) = v.iter().fold((0, 0), |a, f| (a.0 + f.ram, a.1 + f.vram));
+        let gives = crate::fit::Gives::of(s);
+        let sum = v.iter().fold(crate::fit::Margin::default(), |m, f| m.plus(gives.back(f)));
+        let (ram, vram) = (sum.ram as u64, sum.vram as u64);
         let v2 = if s.own_vram().is_some() && vram > 0 { tf!(" og {} skjermminne", " and {} of video memory", gb(vram)) } else { String::new() };
         note(ui, tf!("Gir omtrent {} RAM{v2}. Virkningen måles etterpå.", "Gives about {} of RAM{v2}. The effect is measured afterwards.", gb(ram)));
         ui.add_space(8.0);
