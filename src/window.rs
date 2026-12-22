@@ -120,7 +120,7 @@ impl ApplicationHandler<Wake> for Shell {
         let screen = el.primary_monitor().map(|m| m.size().to_logical::<f32>(m.scale_factor()));
         let (w, h) = screen.map_or((self.size[0], self.size[1]), |s| (self.size[0].min(s.width - 40.0), self.size[1].min(s.height - 90.0)));
         let attrs = Window::default_attributes()
-            .with_title("Spillrom")
+            .with_title("Freeplay")
             .with_inner_size(LogicalSize::new(w.max(520.0), h.max(420.0)))
             .with_min_inner_size(LogicalSize::new(520.0, 420.0))
             .with_window_icon(icon)

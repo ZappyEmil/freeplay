@@ -397,7 +397,7 @@ fn finish(mut n: Vec<Node>) -> Vec<Node> {
     out
 }
 
-/// What a folder or file is, when Spillrom recognises it. Everything the user reads about it is here.
+/// What a folder or file is, when Freeplay recognises it. Everything the user reads about it is here.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum What {
     NodeModules,
@@ -426,7 +426,7 @@ pub enum What {
     Installer,
 }
 
-/// The way to free the space. Spillrom only ever does the first one itself.
+/// The way to free the space. Freeplay only ever does the first one itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Route {
     Recycle,

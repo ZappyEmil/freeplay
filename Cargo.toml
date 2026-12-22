@@ -1,18 +1,18 @@
 [package]
-name = "spillrom"
+name = "freeplay"
 version = "0.2.0"
 edition = "2024"
 rust-version = "1.95"
 description = "Shows whether a game fits on your Windows PC, what is in the way, and what held it back."
-repository = "https://github.com/ZappyEmil/spillrom"
+repository = "https://github.com/ZappyEmil/freeplay"
 publish = false
 
 [lib]
-name = "spillrom"
+name = "freeplay"
 path = "src/lib.rs"
 
 [[bin]]
-name = "spillrom"
+name = "freeplay"
 path = "src/main.rs"
 
 [dependencies]

@@ -6,10 +6,10 @@ use std::time::Duration;
 
 use egui::{Key, Vec2, accesskit::Role, vec2};
 use egui_kittest::{Harness, kittest::NodeT, kittest::Queryable};
-use spillrom::act::Hands;
-use spillrom::i18n::Lang;
-use spillrom::store::Settings;
-use spillrom::ui::{App, Sheet, VIEWS, View, theme};
+use freeplay::act::Hands;
+use freeplay::i18n::Lang;
+use freeplay::store::Settings;
+use freeplay::ui::{App, Sheet, VIEWS, View, theme};
 
 /// The language is shared by the whole program, so tests take turns.
 static TURN: Mutex<()> = Mutex::new(());
@@ -245,9 +245,9 @@ fn the_suggestion_follows_the_machine_but_own_marks_stay() {
 #[test]
 fn a_sheet_does_not_inherit_the_height_of_the_last_one() {
     let mut t = open(vec2(1160.0, 1000.0), Settings { lang: Lang::En, ..Default::default() });
-    let mut many = spillrom::demo::games();
+    let mut many = freeplay::demo::games();
     for i in 0..20 {
-        many.push(spillrom::games::Game { id: format!("steam:{}", 100 + i), name: format!("Extra {i}"), ..many[0].clone() });
+        many.push(freeplay::games::Game { id: format!("steam:{}", 100 + i), name: format!("Extra {i}"), ..many[0].clone() });
     }
     t.app().take(many, vec![]);
     t.click("Get started");

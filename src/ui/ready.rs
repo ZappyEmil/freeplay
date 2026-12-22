@@ -297,7 +297,7 @@ impl App {
                 }
                 a.open(p);
                 if a.settings.auto {
-                    a.say(t("Spillrom begynner å måle når spillet er i gang.", "Spillrom starts measuring once the game is running."));
+                    a.say(t("Freeplay begynner å måle når spillet er i gang.", "Freeplay starts measuring once the game is running."));
                 }
             }
         };

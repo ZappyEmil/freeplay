@@ -94,19 +94,19 @@ fn has_no_way_to_the_network() {
 
 #[test]
 fn asks_for_no_extra_rights() {
-    let m = include_str!("../assets/spillrom.manifest");
+    let m = include_str!("../assets/freeplay.manifest");
     assert!(m.contains(r#"level="asInvoker""#) && m.contains(r#"uiAccess="false""#));
 }
 
 #[test]
 fn version_is_the_same_everywhere() {
     let v = env!("CARGO_PKG_VERSION");
-    let rc = include_str!("../assets/spillrom.rc");
-    assert!(rc.contains(&format!("\"{v}\"")), "assets/spillrom.rc: run tools/resource.ps1 after changing the version");
+    let rc = include_str!("../assets/freeplay.rc");
+    assert!(rc.contains(&format!("\"{v}\"")), "assets/freeplay.rc: run tools/resource.ps1 after changing the version");
     assert!(rc.contains(&v.replace('.', ",")));
     assert!(include_str!("../CHANGELOG.md").contains(&format!("## {v}")));
     // The compiled resource holds the version as UTF-16.
-    let res = include_bytes!("../assets/spillrom.res");
+    let res = include_bytes!("../assets/freeplay.res");
     let want: Vec<u8> = v.encode_utf16().flat_map(u16::to_le_bytes).collect();
-    assert!(res.windows(want.len()).any(|w| w == want), "assets/spillrom.res is older than the version");
+    assert!(res.windows(want.len()).any(|w| w == want), "assets/freeplay.res is older than the version");
 }

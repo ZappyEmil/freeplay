@@ -5,8 +5,8 @@ use std::collections::{BTreeSet, HashSet};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use spillrom::model::{self, Snapshot};
-use spillrom::sys::{Gpu, Mem, Raw, RawProc, Volume};
+use freeplay::model::{self, Snapshot};
+use freeplay::sys::{Gpu, Mem, Raw, RawProc, Volume};
 
 pub const MB: u64 = 1 << 20;
 pub const GB: u64 = 1 << 30;

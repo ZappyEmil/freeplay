@@ -1,4 +1,4 @@
-//! The only file that can change anything outside Spillrom's own folder.
+//! The only file that can change anything outside Freeplay's own folder.
 //!
 //! Two things, both after the user has confirmed: ask an app to close, and move a folder that can
 //! be rebuilt to the Recycle Bin. The rest opens places in Windows. `tests/safety.rs` fails if such
@@ -25,7 +25,7 @@ use crate::model::Family;
 use crate::scan::{Class, rebuildable};
 use crate::sys::{from_wide, wide};
 
-/// Places in Windows and in the stores that Spillrom may open.
+/// Places in Windows and in the stores that Freeplay may open.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Place {
     StartupApps,
@@ -34,7 +34,7 @@ pub enum Place {
     Folder(String),
     /// Address from the store's own list of installed games.
     Game(String),
-    /// Starts an app that Spillrom asked to close.
+    /// Starts an app that Freeplay asked to close.
     Program(String),
 }
 
@@ -157,7 +157,7 @@ pub fn check_recycle(path: &str, bytes: u64) -> Result<(), String> {
         return no("Mappen er en kobling til et annet sted.", "The folder is a link to somewhere else.");
     }
     if rebuildable(p).is_none_or(|k| k.class() != Class::Rebuild) {
-        return no("Spillrom kjenner ikke lenger igjen mappen som noe som kan gjenskapes.", "Spillrom no longer recognises the folder as something that can be rebuilt.");
+        return no("Freeplay kjenner ikke lenger igjen mappen som noe som kan gjenskapes.", "Freeplay no longer recognises the folder as something that can be rebuilt.");
     }
     match bin_room(path) {
         Some(room) if room < bytes => no(

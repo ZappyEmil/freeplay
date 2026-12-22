@@ -206,7 +206,7 @@ impl App {
         let what = match f.kind {
             Kind::App if f.is_work() => t("App du kan lukke. Kan ha ulagret arbeid eller en jobb i gang.", "An app you can close. May have unsaved work or a job running."),
             Kind::App => t("App du kan lukke.", "An app you can close."),
-            Kind::Service => t("Tjeneste som starter med Windows. Spillrom foreslår aldri å stoppe slike.", "A service that starts with Windows. Spillrom never suggests stopping these."),
+            Kind::Service => t("Tjeneste som starter med Windows. Freeplay foreslår aldri å stoppe slike.", "A service that starts with Windows. Freeplay never suggests stopping these."),
             Kind::System => t("Del av Windows.", "Part of Windows."),
         };
         note(ui, what);

@@ -1,4 +1,4 @@
-//! Spillrom's own files, all under %LOCALAPPDATA%\Spillrom. Nothing outside that folder is written here.
+//! Freeplay's own files, all under %LOCALAPPDATA%\Freeplay. Nothing outside that folder is written here.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -43,7 +43,7 @@ pub struct Files {
 
 impl Files {
     pub fn user() -> Self {
-        Self { dir: std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("Spillrom")) }
+        Self { dir: std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("Freeplay")) }
     }
 
     fn read<T: DeserializeOwned>(&self, name: &str) -> Option<T> {

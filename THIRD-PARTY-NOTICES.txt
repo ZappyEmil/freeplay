@@ -1,4 +1,4 @@
-Third-party software in Spillrom
+Third-party software in Freeplay
 
 Made by tools/notices.js. Where a project offers several licences, MIT is used when its text comes with the package, otherwise Apache-2.0.
 

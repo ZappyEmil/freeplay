@@ -1,8 +1,8 @@
-//! Draws the icon from the same code as the window and writes `assets/spillrom.ico`.
-//! Afterwards `tools/resource.ps1` compiles it into `assets/spillrom.res`.
+//! Draws the icon from the same code as the window and writes `assets/freeplay.ico`.
+//! Afterwards `tools/resource.ps1` compiles it into `assets/freeplay.res`.
 
 fn png(n: u32) -> Vec<u8> {
-    let (px, n) = spillrom::ui::theme::icon(n);
+    let (px, n) = freeplay::ui::theme::icon(n);
     let mut out = vec![];
     let mut e = png::Encoder::new(&mut out, n, n);
     e.set_color(png::ColorType::Rgba);
@@ -23,7 +23,7 @@ fn main() {
         at += d.len() as u32;
     }
     all.iter().for_each(|x| ico.extend(&x.1));
-    std::fs::write("assets/spillrom.ico", ico).unwrap();
+    std::fs::write("assets/freeplay.ico", ico).unwrap();
     std::fs::create_dir_all("docs/images").unwrap();
     std::fs::write("docs/images/icon.png", &all.last().unwrap().1).unwrap();
 }

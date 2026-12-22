@@ -1,24 +1,22 @@
 # Publishing
 
-Nothing here has been done. It needs a yes from the owner.
+The repository starts out private, so that CI can be put right before anyone sees it.
 
 1. Choose a licence: [licence-options.md](licence-options.md).
-2. Create the repository and push. This makes the code public.
+2. Make it public. This cannot really be taken back.
 
    ```powershell
-   git switch main; git merge --ff-only v2
-   gh repo create ZappyEmil/spillrom --public --source . --push --description "Is there room for the game?"
+   gh repo edit ZappyEmil/freeplay --visibility public --accept-visibility-change-consequences
    ```
 
-3. Wait for CI. It has never run, so expect to adjust it.
-4. Push the tag. The workflow makes a **draft** with ZIP, SHA-256 and proof of origin.
+3. Push the tag. The workflow makes a **draft** with ZIP, SHA-256 and proof of origin. The proof needs a public repository.
 
    ```powershell
    git tag v0.2.0; git push origin v0.2.0
    ```
 
-5. Download the ZIP from the draft on another PC. Open it with SmartScreen on, and play a real game with it.
-6. Publish the draft.
+4. Download the ZIP from the draft on another PC. Open it with SmartScreen on, and play a real game with it.
+5. Publish the draft.
 
 The ZIP from GitHub is built with another linker than the one built locally, so the SHA-256 differs.
 

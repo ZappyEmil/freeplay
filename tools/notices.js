@@ -6,7 +6,7 @@ const cargo = (...a) => execFileSync("cargo", a, { cwd: root, encoding: "utf8", 
 const host = /host: (\S+)/.exec(execFileSync("rustc", ["-vV"], { encoding: "utf8" }))[1];
 const used = new Set(cargo("tree", "-e", "normal", "--prefix", "none", "--locked").split(/\r?\n/).filter(Boolean).map((l) => l.split(" ").slice(0, 2).join("@").replace("@v", "@")));
 const all = JSON.parse(cargo("metadata", "--format-version", "1", "--locked", "--filter-platform", host)).packages
-  .filter((p) => p.name !== "spillrom" && used.has(`${p.name}@${p.version}`))
+  .filter((p) => p.name !== "freeplay" && used.has(`${p.name}@${p.version}`))
   .sort((a, b) => a.name.localeCompare(b.name) || a.version.localeCompare(b.version));
 if (all.length < 50) throw new Error("found too few packages");
 const clean = (s) => s.replace(/\r/g, "").replace(/[ \t]+$/gm, "").trim();
@@ -38,7 +38,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.`;
 const bar = "\n\n" + "-".repeat(60) + "\n\n";
 const out = [
-  "Third-party software in Spillrom\n\nMade by tools/notices.js. Where a project offers several licences, MIT is used when its text comes with the package, otherwise Apache-2.0.",
+  "Third-party software in Freeplay\n\nMade by tools/notices.js. Where a project offers several licences, MIT is used when its text comes with the package, otherwise Apache-2.0.",
   "The Rust standard library, copyright The Rust Project Developers: MIT licence, below.\n\nWindows builds made with llvm-mingw also contain start-up code from mingw-w64 (public domain and Zope Public License 2.1) and LLVM's compiler-rt and libunwind (Apache-2.0 with LLVM exception).",
   "MIT licence\n\n" + [...mit].sort((a, b) => a[1][0].localeCompare(b[1][0])).map(([who, ids]) => `${ids.join(", ")}\n${who}`).join("\n\n") + "\n\n" + mitText,
   `Apache License 2.0\n\n${apache.join(", ")}\n\n${apacheText}`,

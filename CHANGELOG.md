@@ -23,4 +23,4 @@ First version meant for others.
 
 ## 0.1.0
 
-Prototype that only read. Never published.
+Prototype that only read. Named Spillrom, and never published.

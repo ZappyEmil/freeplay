@@ -2,11 +2,11 @@
 //!
 //! `cargo run --example shots -- <folder> [name filter]`
 
-use spillrom::act::Hands;
-use spillrom::i18n::Lang;
-use spillrom::render::Canvas;
-use spillrom::store::Settings;
-use spillrom::ui::{App, Sheet, View, theme};
+use freeplay::act::Hands;
+use freeplay::i18n::Lang;
+use freeplay::render::Canvas;
+use freeplay::store::Settings;
+use freeplay::ui::{App, Sheet, View, theme};
 
 struct Scene {
     name: &'static str,

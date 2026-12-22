@@ -3,14 +3,14 @@ use common::*;
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
-use spillrom::fit::{Need, RAM_RESERVE, VRAM_RESERVE, margin, suggest};
-use spillrom::games::{Game, Store, Weight};
-use spillrom::live::Live;
-use spillrom::model::Kind;
-use spillrom::notes::{Go, notes};
-use spillrom::session::{Limit, Recorder, Session, limit, measured};
-use spillrom::store::{Files, Settings};
-use spillrom::treemap::{R, layout};
+use freeplay::fit::{Need, RAM_RESERVE, VRAM_RESERVE, margin, suggest};
+use freeplay::games::{Game, Store, Weight};
+use freeplay::live::Live;
+use freeplay::model::Kind;
+use freeplay::notes::{Go, notes};
+use freeplay::session::{Limit, Recorder, Session, limit, measured};
+use freeplay::store::{Files, Settings};
+use freeplay::treemap::{R, layout};
 
 fn need(ram: u64, vram: u64) -> Need {
     Need { ram, commit: ram, vram }
@@ -139,7 +139,7 @@ fn works_without_a_card_or_counters() {
 
 #[test]
 fn names_what_is_full() {
-    let with = |f: fn(&mut spillrom::sys::Raw)| {
+    let with = |f: fn(&mut freeplay::sys::Raw)| {
         let mut r = raw();
         f(&mut r);
         limit(&build(&r))
@@ -154,7 +154,7 @@ fn names_what_is_full() {
     assert_eq!(with(|r| { r.mem.available = 3 * GB; r.mem.pages_in = 5000.0 }), Limit::Ram);
 }
 
-fn play(secs: u64, change: impl Fn(u64, &mut spillrom::sys::Raw)) -> Session {
+fn play(secs: u64, change: impl Fn(u64, &mut freeplay::sys::Raw)) -> Session {
     let t = Instant::now();
     let mut r = Recorder::new("steam:1".into(), "Game".into(), "game.exe".into(), false, &snap_at(t, 0, |_| {}));
     for i in 0..secs {
@@ -283,7 +283,7 @@ fn stopping_by_hand_is_respected_until_the_game_closes() {
 fn asks_about_an_unknown_game_after_a_while() {
     let mut l = Live::new(Files::default(), true);
     let t = Instant::now();
-    let hard = |r: &mut spillrom::sys::Raw| {
+    let hard = |r: &mut freeplay::sys::Raw| {
         let p = r.procs.iter_mut().find(|p| p.pid == 42).unwrap();
         (p.gpu, p.private_ws) = (80.0, 3 * GB);
     };
@@ -347,7 +347,7 @@ fn the_map_fills_its_area_without_overlap() {
 
 #[test]
 fn only_known_build_folders_can_be_recycled() {
-    use spillrom::act::{Hands, check_recycle};
+    use freeplay::act::{Hands, check_recycle};
     let d = dir("recycle");
     let p = |s: &str| d.join(s).to_string_lossy().replace('/', "\\");
     std::fs::create_dir_all(d.join("app/target/debug")).unwrap();
@@ -367,7 +367,7 @@ fn only_known_build_folders_can_be_recycled() {
 
 #[test]
 fn opens_only_known_kinds_of_places() {
-    use spillrom::act::{Hands, Place};
+    use freeplay::act::{Hands, Place};
     let h = Hands::pretend();
     for bad in [
         Place::Game("https://example.com".into()),
@@ -385,12 +385,12 @@ fn opens_only_known_kinds_of_places() {
 #[test]
 #[ignore = "puts a small made-up folder in the real Recycle Bin"]
 fn a_made_up_build_folder_goes_to_the_real_bin() {
-    let d = dir("spillrom-real-bin");
+    let d = dir("freeplay-real-bin");
     std::fs::create_dir_all(d.join("app/target/debug")).unwrap();
     std::fs::write(d.join("app/Cargo.toml"), "").unwrap();
     std::fs::write(d.join("app/target/CACHEDIR.TAG"), "Signature: 8a477f597d28d172789f06886806bc55").unwrap();
     std::fs::write(d.join("app/target/debug/x.bin"), [7; 2000]).unwrap();
     let p = d.join("app/target").to_string_lossy().replace('/', "\\");
-    spillrom::act::Hands::Real.recycle(&p, 2000).unwrap();
+    freeplay::act::Hands::Real.recycle(&p, 2000).unwrap();
     assert!(!d.join("app/target").exists() && d.join("app/Cargo.toml").exists());
 }

@@ -1,4 +1,4 @@
-# Builds the release and packs it: dist\spillrom-<version>-windows-x64.zip and its SHA-256.
+# Builds the release and packs it: dist\freeplay-<version>-windows-x64.zip and its SHA-256.
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
 $version = [regex]::Match((Get-Content "$root\Cargo.toml" -Raw), '(?m)^version = "([^"]+)"').Groups[1].Value
@@ -7,12 +7,12 @@ $cargoHome = if (Test-Path "$root\.toolchain\rust\bin\cargo.exe") { "$root\.tool
 # Error messages in the libraries carry the path of their source. Without this, the builder's
 # user name ends up in the program. Setting RUSTFLAGS replaces the ones in .cargo\config.toml.
 $sep = [char]0x1f
-$env:CARGO_ENCODED_RUSTFLAGS = @('-C', 'target-feature=+crt-static', "--remap-path-prefix=$cargoHome=cargo", "--remap-path-prefix=$root=spillrom") -join $sep
+$env:CARGO_ENCODED_RUSTFLAGS = @('-C', 'target-feature=+crt-static', "--remap-path-prefix=$cargoHome=cargo", "--remap-path-prefix=$root=freeplay") -join $sep
 & "$root\build.ps1" build --release --locked
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
 $env:CARGO_ENCODED_RUSTFLAGS = $null
 
-$exe = "$root\target\release\spillrom.exe"
+$exe = "$root\target\release\freeplay.exe"
 $bytes = [IO.File]::ReadAllBytes($exe)
 $text = [Text.Encoding]::ASCII.GetString($bytes) + [Text.Encoding]::Unicode.GetString($bytes)
 foreach ($p in @($root, $env:USERPROFILE, "\Users\$env:USERNAME", $env:COMPUTERNAME)) {
@@ -20,7 +20,7 @@ foreach ($p in @($root, $env:USERPROFILE, "\Users\$env:USERNAME", $env:COMPUTERN
 }
 
 $dist = "$root\dist"
-$name = "spillrom-$version-windows-x64"
+$name = "freeplay-$version-windows-x64"
 $stage = "$dist\$name"
 if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
 New-Item -ItemType Directory -Force $stage | Out-Null

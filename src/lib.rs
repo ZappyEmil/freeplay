@@ -1,4 +1,4 @@
-//! Spillrom: does the game fit, what is in the way, and what held it back.
+//! Freeplay: does the game fit, what is in the way, and what held it back.
 //!
 //! `sys` reads Windows, `model` turns that into apps and ledgers, `fit` and `session` draw
 //! conclusions, `ui` shows them. Only `act` can change anything.

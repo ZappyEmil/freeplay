@@ -1,4 +1,4 @@
-# How Spillrom measures
+# How Freeplay measures
 
 ## Sources
 
@@ -30,7 +30,7 @@ Only seconds with the game in front count. Memory is named as the cause from 10 
 
 ## Weaknesses
 
-- **Frames per second are not measured**, so Spillrom can tell what was full, but not how much faster the game gets.
+- **Frames per second are not measured**, so Freeplay can tell what was full, but not how much faster the game gets.
 - The limits above are chosen by judgement. They have been tested on made-up data and on one PC, not against a frame measuring tool.
 - A graphics driver can keep video memory it does not need. "Full" therefore means a risk of stutter, not proof.
 - Some RAM has no listed owner: shared memory, drivers, and memory locked by the graphics driver. It is counted with Windows, and the amount is shown when you point at it.

@@ -1,4 +1,4 @@
-//! A made-up PC. Used by `spillrom --demo`, the screenshots and the tests, so nobody's real apps
+//! A made-up PC. Used by `freeplay --demo`, the screenshots and the tests, so nobody's real apps
 //! or folders end up in a picture. The games do not exist.
 
 use std::collections::{BTreeSet, HashMap, HashSet};

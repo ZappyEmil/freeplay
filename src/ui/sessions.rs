@@ -25,8 +25,8 @@ impl App {
             ui.scope(|ui| {
                 ui.set_max_width(ui.available_width().min(560.0));
                 note(ui, t(
-                    "La Spillrom stå åpent, gjerne minimert, mens du spiller. Når spillet lukkes, får du vite om det var skjermkortet, prosessoren eller minnet som holdt igjen.",
-                    "Leave Spillrom open, minimised if you like, while you play. When the game closes you will see whether the graphics card, the processor or memory held it back.",
+                    "La Freeplay stå åpent, gjerne minimert, mens du spiller. Når spillet lukkes, får du vite om det var skjermkortet, prosessoren eller minnet som holdt igjen.",
+                    "Leave Freeplay open, minimised if you like, while you play. When the game closes you will see whether the graphics card, the processor or memory held it back.",
                 ));
             });
             ui.add_space(14.0);
@@ -143,8 +143,8 @@ impl App {
         ui.scope(|ui| {
             ui.set_max_width(ui.available_width().min(680.0));
             say(ui, t(
-                "Slik er dommen satt: Hvert sekund ser Spillrom hva som var fullt. Bilder i sekundet måles ikke, fordi Windows krever utvidede rettigheter for det.",
-                "How the verdict is made: every second Spillrom looks at what was full. Frames per second are not measured, because Windows requires extra rights for that.",
+                "Slik er dommen satt: Hvert sekund ser Freeplay hva som var fullt. Bilder i sekundet måles ikke, fordi Windows krever utvidede rettigheter for det.",
+                "How the verdict is made: every second Freeplay looks at what was full. Frames per second are not measured, because Windows requires extra rights for that.",
             ), body(13.0), DIM);
         });
         if button(ui, t("Slett økten …", "Delete session …"), Look::Quiet).clicked() {

@@ -354,7 +354,7 @@ impl App {
         note(ui, if sum > 0 {
             t("Byggefiler og pakkecache. Alt annet må du vurdere selv.", "Build files and package caches. The rest is for you to judge.")
         } else {
-            t("Spillrom fant ingen byggefiler eller pakkecache over 50 MB.", "Spillrom found no build files or package caches over 50 MB.")
+            t("Freeplay fant ingen byggefiler eller pakkecache over 50 MB.", "Freeplay found no build files or package caches over 50 MB.")
         });
         ui.add_space(4.0);
         // What can be made again first, then what needs a look. Windows' own last.

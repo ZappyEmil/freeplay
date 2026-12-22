@@ -11,7 +11,7 @@ En spiller lurer ikke på hvor mye RAM som er i bruk. Spilleren lurer på **om s
 Én reise i tre ledd, med samme bilde hele veien:
 
 1. **Før:** Velg et installert spill. Se det som en brikke som enten får plass i hullet eller stikker utenfor.
-2. **Under:** Spillrom kjenner igjen spillet og måler i bakgrunnen.
+2. **Under:** Freeplay kjenner igjen spillet og måler i bakgrunnen.
 3. **Etter:** Én setning om hva som satte grensen, og hva som hjelper. Målingen blir behovet neste gang, så anslag byttes ut med fakta.
 
 ## Vurdert på nytt fra V1
@@ -32,19 +32,19 @@ V1 var skrivebeskyttet fordi verdien av råd måtte vises før risikoen ved hand
 - **Be en app lukke seg.** Samme beskjed som krysset i vinduet. Appen kan spørre om lagring og si nei. Aldri tvang. Virkningen måles etterpå, og appen kan åpnes igjen.
 - **Flytte en gjenskapbar mappe til papirkurven.** Bare mapper som kjennes igjen på innholdet rundt. Kan gjenopprettes. Aldri permanent sletting.
 
-Alt som kan endre noe utenfor Spillroms egne filer, ligger i `src/act.rs`. En test stopper bygget hvis slike kall dukker opp andre steder.
+Alt som kan endre noe utenfor Freeplays egne filer, ligger i `src/act.rs`. En test stopper bygget hvis slike kall dukker opp andre steder.
 
 ## Forkastet
 
 - **RAM-tømming, registerrens, tjenestetriks, prioritetstriks:** flytter problemet eller gir ingen målbar effekt.
-- **FPS-måling:** krever administrator eller egen brukergruppe. Spillrom sier heller hva det ikke vet.
+- **FPS-måling:** krever administrator eller egen brukergruppe. Freeplay sier heller hva det ikke vet.
 - **Overlegg i spillet:** risiko med anti-juks, og enda noe som tegner over spillet.
 - **Poengsum:** kan ikke etterprøves.
 - **Automatisk opprydding:** brukeren skal se hva som skjer.
 
 ## Uttrykk
 
-«Spillrom» er også klaringen mellom to deler. Formspråket er derfor en måltegning: opptatt plass er massive brikker, ledig plass er et tomt hull med målsatt bredde. Spillet er det eneste som har farge.
+*Free play* er klaringen mellom to deler i mekanikken. (Produktet het Spillrom frem til 0.2.0 var ferdig, og det navnet betydde det samme.) Formspråket er derfor en måltegning: opptatt plass er massive brikker, ledig plass er et tomt hull med målsatt bredde. Spillet er det eneste som har farge.
 
 ## Ferdig når
 

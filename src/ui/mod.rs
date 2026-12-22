@@ -351,7 +351,7 @@ impl App {
             for (a, b, h, c) in [(0.0, 8.0, 16.0, BLOCK), (10.0, 19.0, 16.0, GAME), (24.0, 26.5, 24.0, TEXT)] {
                 ui.painter().rect_filled(egui::Rect::from_min_max(pos2(x + a, mid - h / 2.0), pos2(x + b, mid + h / 2.0)), 1, c);
             }
-            x = text(ui, pos2(x + 38.0, mid), Align2::LEFT_CENTER, "Spillrom", bold(19.0), TEXT).right() + 32.0;
+            x = text(ui, pos2(x + 38.0, mid), Align2::LEFT_CENTER, "Freeplay", bold(19.0), TEXT).right() + 32.0;
         }
         let recording = self.live.lock().unwrap().rec.is_some();
         for v in VIEWS {

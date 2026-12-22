@@ -333,7 +333,7 @@ impl Recorder {
         });
 
         let one = 100.0 / s.cores.len().max(1) as f32;
-        for f in s.families.iter().filter(|f| f.key != self.key && f.kind != Kind::System && f.key != "spillrom.exe") {
+        for f in s.families.iter().filter(|f| f.key != self.key && f.kind != Kind::System && f.key != "freeplay.exe") {
             let k = self.tracks.entry(f.key.clone()).or_insert_with(|| Track { name: f.name.clone(), ..Default::default() });
             let cores = f.cpu / one;
             k.cores += cores as f64;

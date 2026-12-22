@@ -1,6 +1,6 @@
 //! Draws egui's triangles with the CPU.
 //!
-//! Spillrom exists to leave room for a game, so it should not take video memory itself. The
+//! Freeplay exists to leave room for a game, so it should not take video memory itself. The
 //! window changes about once a second and is mostly flat shapes and text, which a CPU handles in
 //! a few milliseconds. The canvas is split into bands, and only bands whose content changed since
 //! the last frame are drawn again.

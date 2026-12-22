@@ -40,12 +40,12 @@ fn main() {
         }
     }
     let w = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
-    let class = w("SpillromDummy");
+    let class = w("FreeplayDummy");
     unsafe {
         let c = WNDCLASSW { lpfnWndProc: Some(proc), lpszClassName: class.as_ptr(), ..std::mem::zeroed() };
         RegisterClassW(&c);
         CreateWindowExW(
-            WS_EX_NOACTIVATE, class.as_ptr(), w("Spillrom dummy").as_ptr(), WS_OVERLAPPEDWINDOW, 40, 40, 320, 120,
+            WS_EX_NOACTIVATE, class.as_ptr(), w("Freeplay dummy").as_ptr(), WS_OVERLAPPEDWINDOW, 40, 40, 320, 120,
             std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null(),
         );
         let h = FindWindowW(class.as_ptr(), std::ptr::null());

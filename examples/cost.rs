@@ -1,12 +1,12 @@
-//! What one second of Spillrom costs, part by part. `cargo run --profile quick --example cost`
+//! What one second of Freeplay costs, part by part. `cargo run --profile quick --example cost`
 
 use std::time::Instant;
 
-use spillrom::live::Live;
-use spillrom::render::Canvas;
-use spillrom::store::{Files, Settings};
-use spillrom::ui::{App, theme};
-use spillrom::{model, sys};
+use freeplay::live::Live;
+use freeplay::render::Canvas;
+use freeplay::store::{Files, Settings};
+use freeplay::ui::{App, theme};
+use freeplay::{model, sys};
 
 fn main() {
     let ms = |t: Instant, n: u32| t.elapsed().as_secs_f64() * 1000.0 / n as f64;
@@ -14,7 +14,7 @@ fn main() {
     let mut prev = r.read();
     let startup = sys::startup::programs();
     let mut live = Live::new(Files::default(), true);
-    live.set_games(&spillrom::games::installed(&sys::volumes(), &[]));
+    live.set_games(&freeplay::games::installed(&sys::volumes(), &[]));
     const N: u32 = 12;
     let (mut read, mut build, mut push) = (0.0, 0.0, 0.0);
     for _ in 0..N {
@@ -69,7 +69,7 @@ fn main() {
     }
     println!("mean frame: ui {:.2}, tessellate {:.2}, paint {:.2} ms", sums[0], sums[1], sums[2]);
     let mut clock = 100.0;
-    for sheet in [None, Some(spillrom::ui::Sheet::Welcome)] {
+    for sheet in [None, Some(freeplay::ui::Sheet::Welcome)] {
         app.sheet = sheet.clone();
         for _ in 0..4 {
             println!("{sheet:?}: {:?} frames, ms", settle(&mut app, &ctx, &mut canvas, &mut clock));

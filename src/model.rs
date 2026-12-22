@@ -65,7 +65,7 @@ impl Family {
 
     /// Windows itself and services are never suggested.
     pub fn closable(&self) -> bool {
-        self.kind == Kind::App && self.key != "spillrom.exe"
+        self.kind == Kind::App && self.key != "freeplay.exe"
     }
 }
 

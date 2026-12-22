@@ -1,5 +1,5 @@
 # Runs cargo. Uses the portable toolchain from tools\setup.ps1 if it is there, otherwise the one on PATH.
-#   .\build.ps1                builds target\release\spillrom.exe
+#   .\build.ps1                builds target\release\freeplay.exe
 #   .\build.ps1 test           any cargo command works
 $root = $PSScriptRoot
 if (Test-Path "$root\.toolchain\rust\bin\cargo.exe") {

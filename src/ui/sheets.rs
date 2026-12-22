@@ -88,7 +88,7 @@ impl App {
         ui.add_space(6.0);
         for (a, b) in [
             (t("Før du spiller", "Before you play"), t("Se om spillet får plass, og hvilke få apper som må lukkes hvis det ikke gjør det.", "See whether the game fits, and the few apps to close if it does not.")),
-            (t("Mens du spiller", "While you play"), t("Spillrom måler i bakgrunnen. Det tegner ikke over spillet og rører det ikke.", "Spillrom measures in the background. It never draws over the game or touches it.")),
+            (t("Mens du spiller", "While you play"), t("Freeplay måler i bakgrunnen. Det tegner ikke over spillet og rører det ikke.", "Freeplay measures in the background. It never draws over the game or touches it.")),
             (t("Etterpå", "Afterwards"), t("Få vite hva som holdt igjen, og hva som faktisk hjelper.", "Find out what held you back, and what actually helps.")),
         ] {
             say(ui, a, bold(16.0), TEXT);
@@ -99,8 +99,8 @@ impl App {
         rule(ui);
         ui.add_space(4.0);
         note(ui, t(
-            "Ingenting sendes fra PC-en. Spillrom lukker eller flytter aldri noe uten at du har sagt ja, og bruker ikke administratorrettigheter.",
-            "Nothing leaves your PC. Spillrom never closes or moves anything without your yes, and never uses administrator rights.",
+            "Ingenting sendes fra PC-en. Freeplay lukker eller flytter aldri noe uten at du har sagt ja, og bruker ikke administratorrettigheter.",
+            "Nothing leaves your PC. Freeplay never closes or moves anything without your yes, and never uses administrator rights.",
         ));
         ui.add_space(4.0);
         let mut auto = self.settings.auto;
@@ -133,7 +133,7 @@ impl App {
         if check(ui, &mut auto, t("Mål spill automatisk når de kjører", "Measure games automatically while they run")) {
             self.set_auto(auto);
         }
-        note(ui, t("Spillrom må være åpent, men kan være minimert.", "Spillrom has to be open, but may be minimised."));
+        note(ui, t("Freeplay må være åpent, men kan være minimert.", "Freeplay has to be open, but may be minimised."));
         ui.add_space(12.0);
         if !self.settings.keep.is_empty() {
             heading(ui, t("Foreslås aldri lukket", "Never suggested for closing"));
@@ -189,7 +189,7 @@ impl App {
         ui.add_space(4.0);
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 14.0;
-            note(ui, concat!("Spillrom ", env!("CARGO_PKG_VERSION")));
+            note(ui, concat!("Freeplay ", env!("CARGO_PKG_VERSION")));
             if button(ui, t("Lisenser", "Licences"), Look::Quiet).clicked() {
                 self.sheet = Some(Sheet::Licences);
             }
@@ -200,7 +200,7 @@ impl App {
 
     fn licence_sheet(&mut self, ui: &mut Ui) -> bool {
         say(ui, t("Lisenser", "Licences"), bold(24.0), TEXT);
-        note(ui, t("Spillrom er bygget med disse.", "Spillrom is built with these."));
+        note(ui, t("Freeplay er bygget med disse.", "Freeplay is built with these."));
         ui.add_space(6.0);
         for part in LICENCES.split("\n\n") {
             say(ui, part.trim(), body(13.0), DIM);
@@ -268,7 +268,7 @@ impl App {
         say(ui, t("Legg til et spill", "Add a game"), bold(24.0), TEXT);
         note(ui, t("Start spillet først. Så velger du det her blant programmene som er åpne.", "Start the game first. Then pick it here among the open programs."));
         ui.add_space(6.0);
-        let mut v: Vec<_> = s.families.iter().filter(|f| f.kind == Kind::App && f.windowed && f.path.is_some() && f.key != "spillrom.exe").collect();
+        let mut v: Vec<_> = s.families.iter().filter(|f| f.kind == Kind::App && f.windowed && f.path.is_some() && f.key != "freeplay.exe").collect();
         v.sort_by(|a, b| b.gpu.total_cmp(&a.gpu).then(b.vram.cmp(&a.vram)));
         let mut done = false;
         for f in v {
@@ -298,8 +298,8 @@ impl App {
         let all: Vec<String> = v.iter().map(|f| f.name.clone()).collect();
         say(ui, tf!("Be {} lukke seg?", "Ask {} to close?", names(&all)), bold(24.0), TEXT);
         note(ui, t(
-            "Appene får samme beskjed som når du trykker på krysset. De kan spørre om du vil lagre, og de kan si nei. Spillrom tvinger dem ikke.",
-            "The apps get the same message as when you press the X. They can ask you to save, and they can say no. Spillrom never forces them.",
+            "Appene får samme beskjed som når du trykker på krysset. De kan spørre om du vil lagre, og de kan si nei. Freeplay tvinger dem ikke.",
+            "The apps get the same message as when you press the X. They can ask you to save, and they can say no. Freeplay never forces them.",
         ));
         ui.add_space(6.0);
         let both = s.own_vram().is_some();

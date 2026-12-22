@@ -85,7 +85,7 @@ impl Live {
         }
         self.first.retain(|k, _| s.family(k).is_some());
         let one = 100.0 / s.cores.len().max(1) as f32;
-        for f in s.families.iter().filter(|f| f.key != "spillrom.exe") {
+        for f in s.families.iter().filter(|f| f.key != "freeplay.exe") {
             let on = f.cpu > one && s.foreground.as_ref() != Some(&f.key);
             if on {
                 *self.busy.entry(f.key.clone()).or_default() += 1;
