@@ -1,4 +1,4 @@
-//! Skrivebeskyttet diskskann. Leser bare mappelister, åpner aldri filinnhold.
+//! Read-only disk scan. Reads folder listings only, never opens a file.
 
 use std::collections::{HashMap, VecDeque};
 use std::hash::{BuildHasherDefault, Hasher};
@@ -10,10 +10,13 @@ use std::time::Instant;
 
 use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::Storage::FileSystem::*;
+use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN};
 
-/// Enkeltfiler over denne grensen vises med eget navn.
+use crate::i18n::t;
+
+/// Single files above this size are shown by name.
 const BIG: u64 = 16 << 20;
-/// Mindre mapper slås sammen med forelderen, så resultatet holder seg lite i minnet.
+/// Smaller folders are folded into their parent, so the result stays small in memory.
 const SMALL_DIR: u64 = 1 << 20;
 
 #[derive(Clone, Debug, Default)]
@@ -23,10 +26,10 @@ pub struct Node {
     pub children: Vec<u32>,
     pub big: Vec<(String, u64)>,
     big_ids: Vec<u64>,
-    /// Alt innhold, også undermapper. Faktisk plass på disk.
+    /// Everything inside, subfolders included. Actual space on disk.
     pub bytes: u64,
     pub files: u64,
-    /// Nyeste endring (FILETIME) i hele undertreet.
+    /// Latest change (FILETIME) anywhere below.
     pub newest: i64,
     marks: u8,
     pub hit: Option<u32>,
@@ -36,34 +39,35 @@ const CARGO: u8 = 1;
 const PACKAGE: u8 = 2;
 const CACHETAG: u8 = 4;
 const UPROJECT: u8 = 8;
+const RUSTC: u8 = 16;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Class {
-    /// Bygges eller lastes ned igjen ved behov.
+    /// Built or downloaded again when needed.
     Rebuild,
-    /// Kan være verdifullt. Brukeren må se på det selv.
+    /// May be valuable. The user has to look.
     Review,
-    /// Eies av Windows. Bare forklaring.
+    /// Belongs to Windows. Explained, never suggested.
     System,
-}
-
-impl Class {
-    pub fn plannable(self) -> bool {
-        self != Class::System
-    }
 }
 
 #[derive(Clone, Debug)]
 pub struct Hit {
     pub node: Option<u32>,
     pub path: String,
-    pub title: String,
-    pub class: Class,
+    pub what: What,
+    pub project: Option<String>,
     pub bytes: u64,
     pub newest: i64,
-    pub note: &'static str,
-    pub undo: &'static str,
-    pub how: &'static str,
+}
+
+impl Hit {
+    pub fn title(&self) -> String {
+        match &self.project {
+            Some(p) => crate::tf!("{} i {p}", "{} in {p}", self.what.title()),
+            None => self.what.title().into(),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -106,7 +110,7 @@ impl Tree {
     }
 }
 
-/// Fil-ID er allerede godt fordelt, så en billig hash holder.
+/// File ids are already well spread, so a cheap hash will do.
 #[derive(Default)]
 struct IdHash(u64);
 impl Hasher for IdHash {
@@ -122,7 +126,7 @@ impl Hasher for IdHash {
         self.0 = (self.0 ^ v).wrapping_mul(0x9E37_79B9_7F4A_7C15);
     }
 }
-/// Eieren av en fil med flere navn: laveste rang vinner, uansett rekkefølgen trådene leser i.
+/// Owner of a file with several names: lowest rank wins, whatever order the threads read in.
 struct Owner {
     rank: u64,
     node: u32,
@@ -130,7 +134,7 @@ struct Owner {
 }
 type Ids = HashMap<u64, Owner, BuildHasherDefault<IdHash>>;
 
-/// Lagre som andre mapper låner filer fra, eier bare det ingen andre bruker.
+/// Stores that other folders borrow files from only own what nobody else uses.
 fn rank(path: &Path) -> u64 {
     let p = path.to_string_lossy().to_lowercase();
     let store = p.contains("\\winsxs") || p.contains(".pnpm-store") || p.contains("\\uv\\cache") || p.contains("\\pnpm\\store");
@@ -152,15 +156,16 @@ struct Shared {
     hard: AtomicU64,
 }
 
-pub fn scan(root: &Path, progress: &Arc<Progress>, gpu: &str) -> Result<Tree, String> {
+/// `gentle` keeps out of the way of a running game: two threads at Windows background priority.
+pub fn scan(root: &Path, progress: &Arc<Progress>, gpu: &str, gentle: bool) -> Result<Tree, String> {
     let begun = Instant::now();
     if !root.is_absolute() {
-        return Err("Oppgi en full sti, for eksempel C:\\Prosjekter.".into());
+        return Err(t("Oppgi en full sti, for eksempel C:\\Prosjekter.", "Give a full path, such as C:\\Projects.").into());
     }
-    // \\?\-stier tåler ikke skråstrek eller «..», så stien gjøres ren først.
+    // \\?\ paths take neither forward slashes nor "..", so the path is cleaned first.
     let root = &std::path::absolute(root).map_err(|e| e.to_string())?;
-    // Sjekk roten først, så en feil sti gir en feil og ikke en tom disk.
-    std::fs::read_dir(root).map_err(|e| format!("Kan ikke lese {}: {e}", root.display()))?;
+    // Check the root first, so a wrong path gives an error and not an empty disk.
+    std::fs::read_dir(root).map_err(|e| crate::tf!("Kan ikke lese {}: {e}", "Cannot read {}: {e}", root.display()))?;
     let sh = Shared {
         queue: Mutex::new((VecDeque::from([(0, root.to_path_buf())]), 1)),
         wake: Condvar::new(),
@@ -170,10 +175,16 @@ pub fn scan(root: &Path, progress: &Arc<Progress>, gpu: &str) -> Result<Tree, St
         cloud: AtomicU64::new(0),
         hard: AtomicU64::new(0),
     };
-    let threads = std::thread::available_parallelism().map_or(4, |n| n.get() / 2).clamp(2, 8);
+    let threads = if gentle { 2 } else { std::thread::available_parallelism().map_or(4, |n| n.get() / 2).clamp(2, 8) };
     std::thread::scope(|s| {
         for _ in 0..threads {
-            s.spawn(|| worker(&sh, progress));
+            s.spawn(|| {
+                if gentle {
+                    // Lowers processor, disk and memory priority for this thread alone.
+                    unsafe { SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN) };
+                }
+                worker(&sh, progress)
+            });
         }
     });
     let mut nodes = sh.nodes.into_inner().unwrap();
@@ -228,7 +239,7 @@ fn worker(sh: &Shared, pr: &Progress) {
         };
         let mut dirs = vec![];
         let mut node = Node::default();
-        // Under lesingen er bytes bare det nye som ble funnet, til fremdriften.
+        // While reading, bytes is only what was new, for the progress display.
         if !list(&path, &mut buf, sh, pr, &mut node, &mut dirs, (id, rank(&path))) {
             pr.denied.fetch_add(1, Relaxed);
         }
@@ -255,8 +266,8 @@ fn worker(sh: &Shared, pr: &Progress) {
 }
 
 fn list(path: &Path, buf: &mut [u64], sh: &Shared, pr: &Progress, node: &mut Node, dirs: &mut Vec<String>, me: (u32, u64)) -> bool {
-    // \\?\ gjør at dype utviklingsmapper over 260 tegn også kan leses.
-    // Nettverksstier og stier som alt har forstavelsen, brukes som de er.
+    // \\?\ lets deep folders past 260 characters be read too.
+    // Network paths, and paths that already have the prefix, are used as they are.
     let mut w: Vec<u16> = vec![];
     if !path.as_os_str().as_encoded_bytes().starts_with(br"\\") {
         w.extend(r"\\?\".encode_utf16());
@@ -310,13 +321,13 @@ fn entry(e: &FILE_ID_EXTD_DIR_INFO, raw: &[u16], sh: &Shared, node: &mut Node, d
     }
     let name = String::from_utf16_lossy(raw);
     if is(FILE_ATTRIBUTE_DIRECTORY) {
-        // Koblinger peker til noe som telles et annet sted, og kan gå i ring.
-        // Skymapper er også reparse points, men ligger på denne disken.
+        // Links point to something counted elsewhere, and can go in circles.
+        // Cloud folders are reparse points too, but do live on this disk.
         let cloud = e.ReparsePointTag & 0xFFFF_0FFF == 0x9000_001A;
         if is(FILE_ATTRIBUTE_REPARSE_POINT) && !cloud {
             sh.links.fetch_add(1, Relaxed);
         } else if is(FILE_ATTRIBUTE_RECALL_ON_OPEN) {
-            // Å åpne mappen ville hentet listen fra skyen.
+            // Opening the folder would fetch its listing from the cloud.
             sh.cloud.fetch_add(1, Relaxed);
         } else {
             dirs.push(name);
@@ -326,13 +337,7 @@ fn entry(e: &FILE_ID_EXTD_DIR_INFO, raw: &[u16], sh: &Shared, node: &mut Node, d
     if is(FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS) {
         sh.cloud.fetch_add(1, Relaxed);
     }
-    match name.to_ascii_lowercase().as_str() {
-        "cargo.toml" => node.marks |= CARGO,
-        "package.json" => node.marks |= PACKAGE,
-        "cachedir.tag" => node.marks |= CACHETAG,
-        n if n.ends_with(".uproject") => node.marks |= UPROJECT,
-        _ => {}
-    }
+    node.marks |= mark(&name);
     node.files += 1;
     node.newest = node.newest.max(e.LastWriteTime);
     let size = e.AllocationSize.max(0) as u64;
@@ -341,7 +346,7 @@ fn entry(e: &FILE_ID_EXTD_DIR_INFO, raw: &[u16], sh: &Shared, node: &mut Node, d
     }
     let id = u64::from_le_bytes(e.FileId.Identifier[..8].try_into().unwrap())
         ^ u64::from_le_bytes(e.FileId.Identifier[8..].try_into().unwrap()).rotate_left(32);
-    // Samme fil kan ha flere navn (pnpm, WinSxS). Den opptar plass bare én gang.
+    // One file can have several names (pnpm, WinSxS). It takes space only once.
     if size >= BIG {
         node.big.push((name, size));
         node.big_ids.push(id);
@@ -360,7 +365,7 @@ fn entry(e: &FILE_ID_EXTD_DIR_INFO, raw: &[u16], sh: &Shared, node: &mut Node, d
     }
 }
 
-/// Summerer oppover og fjerner små mapper. Barn har alltid høyere nummer enn forelderen.
+/// Sums upwards and drops small folders. Children always have a higher number than their parent.
 fn finish(mut n: Vec<Node>) -> Vec<Node> {
     for i in (1..n.len()).rev() {
         let (b, f, t, p) = (n[i].bytes, n[i].files, n[i].newest, n[i].parent as usize);
@@ -392,109 +397,245 @@ fn finish(mut n: Vec<Node>) -> Vec<Node> {
     out
 }
 
-struct Rule {
-    title: &'static str,
-    class: Class,
-    note: &'static str,
-    undo: &'static str,
-    how: &'static str,
+/// What a folder or file is, when Spillrom recognises it. Everything the user reads about it is here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum What {
+    NodeModules,
+    RustTarget,
+    WebBuild,
+    UnrealCache,
+    UnrealBuild,
+    PythonEnv,
+    PnpmStore,
+    NpmCache,
+    PackageCache,
+    CrashDumps,
+    SteamShaders,
+    Shaders,
+    /// Made for a make of graphics card that is no longer in the machine.
+    OldCardShaders,
+    Temp,
+    RecycleBin,
+    OldWindows,
+    Components,
+    Updates,
+    Downloads,
+    PageFile,
+    Hibernation,
+    SwapFile,
+    Installer,
 }
 
-const fn rule(title: &'static str, class: Class, note: &'static str, undo: &'static str, how: &'static str) -> Rule {
-    Rule { title, class, note, undo, how }
+/// The way to free the space. Spillrom only ever does the first one itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Route {
+    Recycle,
+    /// Settings > Storage, which knows what Windows can spare.
+    Settings,
+    Bin,
+    Folder,
+    Command(&'static str),
+    None,
 }
 
-/// Kjenner igjen mapper på sti og på hva som ligger ved siden av dem.
-fn match_dir(path: &str, name: &str, own: u8, parent: u8) -> Option<Rule> {
-    use Class::*;
-    const SELF: &str = "Slett mappen i Utforsker når ingen programmer bruker prosjektet.";
-    const BUILD: &str = "Bygg prosjektet på nytt.";
+impl What {
+    pub fn class(self) -> Class {
+        use What::*;
+        match self {
+            NodeModules | RustTarget | WebBuild | UnrealCache | UnrealBuild | PnpmStore | NpmCache | PackageCache | OldCardShaders => Class::Rebuild,
+            Components | PageFile | SwapFile => Class::System,
+            _ => Class::Review,
+        }
+    }
+
+    pub fn title(self) -> &'static str {
+        use What::*;
+        match self {
+            NodeModules => "node_modules",
+            RustTarget => t("Rust-byggefiler", "Rust build files"),
+            WebBuild => t("Byggecache for nettprosjekt", "Web build cache"),
+            UnrealCache => t("Unreal-cache", "Unreal cache"),
+            UnrealBuild => t("Unreal-mellomfiler", "Unreal build files"),
+            PythonEnv => t("Python-miljø", "Python environment"),
+            PnpmStore => t("pnpm-lager", "pnpm store"),
+            NpmCache => "npm-cache",
+            PackageCache => t("Pakkecache", "Package cache"),
+            CrashDumps => t("Krasjdumper", "Crash dumps"),
+            SteamShaders => t("Shadercache fra Steam", "Steam shader cache"),
+            Shaders => t("Shadercache", "Shader cache"),
+            OldCardShaders => t("Shadercache fra et annet kort", "Shader cache from another card"),
+            Temp => t("Midlertidige filer", "Temporary files"),
+            RecycleBin => t("Papirkurven", "Recycle Bin"),
+            OldWindows => t("Tidligere Windows", "Previous Windows"),
+            Components => t("Windows-komponenter", "Windows components"),
+            Updates => t("Nedlastede oppdateringer", "Downloaded updates"),
+            Downloads => t("Nedlastinger", "Downloads"),
+            PageFile => t("Sidefil", "Page file"),
+            Hibernation => t("Dvalefil", "Hibernation file"),
+            SwapFile => t("Vekslefil", "Swap file"),
+            Installer => t("Nedlastet pakke", "Downloaded package"),
+        }
+    }
+
+    /// Named after the project it belongs to.
+    fn in_project(self) -> bool {
+        use What::*;
+        matches!(self, NodeModules | RustTarget | WebBuild | UnrealCache | UnrealBuild | PythonEnv)
+    }
+
+    /// What it costs to be without it.
+    pub fn note(self) -> &'static str {
+        use What::*;
+        match self {
+            NodeModules => t("Prosjektet virker ikke før pakkene er installert igjen.", "The project will not run until its packages are installed again."),
+            RustTarget | WebBuild | UnrealBuild => t("Neste bygg tar lengre tid.", "The next build takes longer."),
+            UnrealCache => t("Unreal må lage shadere og avledede data igjen. Det kan ta timer.", "Unreal has to make shaders and derived data again. That can take hours."),
+            PythonEnv => t("Pakker du har installert for hånd, kan mangle i kravfilen.", "Packages you installed by hand may be missing from the requirements file."),
+            PnpmStore => t("Pakker lastes ned igjen ved behov. Det prosjektene bruker, frigjøres ikke.", "Packages are downloaded again when needed. What your projects use is not freed."),
+            NpmCache | PackageCache => t("Pakker lastes ned igjen ved behov.", "Packages are downloaded again when needed."),
+            CrashDumps => t("Nyttige hvis du feilsøker et program som krasjer.", "Useful if you are looking into a program that crashes."),
+            SteamShaders | Shaders => t("Spill kan hakke til shaderne er laget igjen. La den ligge hvis du ikke trenger plassen.", "Games may stutter until the shaders are made again. Leave it unless you need the space."),
+            OldCardShaders => t("Laget for et NVIDIA-kort. Denne PC-en bruker AMD, så den gir trolig ingen nytte.", "Made for an NVIDIA card. This PC uses AMD, so it is probably of no use."),
+            Temp => t("Programmer som er åpne, kan bruke filer her akkurat nå.", "Programs that are open may be using files here right now."),
+            RecycleBin => t("Filene forsvinner for godt når du tømmer den.", "The files are gone for good once you empty it."),
+            OldWindows => t("Du kan ikke lenger gå tilbake til forrige versjon.", "You can no longer go back to the previous version."),
+            Components => t("Windows trenger denne mappen. Filer den deler med resten av Windows, er talt der de brukes.", "Windows needs this folder. Files it shares with the rest of Windows are counted where they are used."),
+            Updates => t("Windows laster ned det som trengs igjen.", "Windows downloads whatever it needs again."),
+            Downloads => t("Kan inneholde filer du ikke har andre steder.", "May hold files you have nowhere else."),
+            PageFile => t("Gir programmer plass utover RAM. En for liten sidefil får spill til å krasje.", "Gives programs room beyond RAM. Too small a page file makes games crash."),
+            Hibernation => t("Du mister dvale og hurtigstart. Vanlig hvilemodus virker fortsatt.", "You lose hibernation and fast startup. Ordinary sleep still works."),
+            SwapFile => t("Brukes av Windows-apper.", "Used by Windows apps."),
+            Installer => t("Sjekk først at innholdet er pakket ut eller installert.", "First check that the contents are unpacked or installed."),
+        }
+    }
+
+    /// How to get it back.
+    pub fn undo(self) -> &'static str {
+        use What::*;
+        match self {
+            NodeModules => t("Kjør prosjektets installasjon, for eksempel npm install.", "Run the project's install step, such as npm install."),
+            RustTarget | WebBuild | UnrealBuild => t("Bygg prosjektet på nytt.", "Build the project again."),
+            UnrealCache => t("Åpne prosjektet på nytt.", "Open the project again."),
+            PythonEnv => t("Lag miljøet på nytt fra kravfilen.", "Make the environment again from the requirements file."),
+            PnpmStore => t("Kjør pnpm install.", "Run pnpm install."),
+            NpmCache | PackageCache | Updates => t("Skjer av seg selv.", "Happens by itself."),
+            SteamShaders | Shaders => t("Lages igjen mens du spiller.", "Made again while you play."),
+            OldCardShaders => t("Lages igjen hvis du setter inn et NVIDIA-kort.", "Made again if you fit an NVIDIA card."),
+            Hibernation => t("Kjør powercfg /h on som administrator.", "Run powercfg /h on as administrator."),
+            Installer => t("Last ned på nytt.", "Download it again."),
+            CrashDumps | Temp | RecycleBin | OldWindows | Downloads => t("Kan ikke gjenskapes.", "Cannot be recreated."),
+            Components | PageFile | SwapFile => "",
+        }
+    }
+
+    pub fn route(self) -> Route {
+        use What::*;
+        match self {
+            NodeModules | RustTarget | WebBuild | UnrealCache | UnrealBuild | NpmCache | PackageCache => Route::Recycle,
+            PnpmStore => Route::Command("pnpm store prune"),
+            Hibernation => Route::Command("powercfg /h off"),
+            Temp | OldWindows | Updates | Shaders => Route::Settings,
+            RecycleBin => Route::Bin,
+            PythonEnv | CrashDumps | SteamShaders | OldCardShaders | Downloads | Installer => Route::Folder,
+            Components | PageFile | SwapFile => Route::None,
+        }
+    }
+}
+
+/// Recognises folders by path and by what lies next to them. A name alone is never enough when
+/// the name is an ordinary word.
+fn match_dir(path: &str, name: &str, own: u8, parent: u8) -> Option<What> {
     let ends = |s: &str| path.ends_with(s);
     Some(match name {
-        "node_modules" => rule("node_modules", Rebuild, "Prosjektet virker ikke før pakkene er installert igjen.", "Kjør prosjektets installasjon, for eksempel npm install.", SELF),
-        "target" if own & CACHETAG != 0 || parent & CARGO != 0 => rule("Rust-byggefiler", Rebuild, "Neste bygg tar lengre tid.", BUILD, "Kjør cargo clean i prosjektet."),
-        ".next" | ".nuxt" | ".turbo" | ".parcel-cache" if parent & PACKAGE != 0 => rule("Byggecache for nettprosjekt", Rebuild, "Neste bygg tar lengre tid.", BUILD, SELF),
-        "deriveddatacache" => rule("Unreal-cache", Rebuild, "Unreal må lage shadere og avledede data igjen. Det kan ta timer.", "Åpne prosjektet på nytt.", "Lukk Unreal først, og slett mappen i Utforsker."),
-        "intermediate" if parent & UPROJECT != 0 => rule("Unreal-mellomfiler", Rebuild, "Neste bygg tar lengre tid.", BUILD, SELF),
-        ".venv" | "venv" => rule("Python-miljø", Review, "Pakker du har installert for hånd kan mangle i en kravfil.", "Lag miljøet på nytt fra prosjektets kravfil.", SELF),
-        ".pnpm-store" => rule("pnpm-lager", Rebuild, "Pakker lastes ned igjen ved behov. Filer som prosjekter bruker, frigjøres ikke.", "Kjør pnpm install.", "Kjør pnpm store prune."),
-        "npm-cache" => rule("npm-cache", Rebuild, "Pakker lastes ned igjen ved behov.", "Skjer av seg selv.", "Kjør npm cache clean --force."),
-        "crashdumps" => rule("Krasjdumper", Review, "Kan være nyttige hvis du feilsøker et program som krasjer.", "Kan ikke gjenskapes.", "Slett innholdet i Utforsker."),
-        "shadercache" if path.contains("\\steamapps\\") => rule("Shadercache fra Steam", Review, "Spill kan hakke til shaderne er laget igjen. Slett bare ved plassmangel.", "Bygges igjen mens du spiller.", "Slett mappen i Utforsker med Steam lukket."),
-        "dxcache" | "dxccache" | "vkcache" | "d3dscache" => rule("Shadercache", Review, "Spill kan hakke til shaderne er laget igjen. Slett bare ved plassmangel.", "Bygges igjen mens du spiller.", "Bruk Diskopprydding og velg DirectX-skyggeleggerbuffer."),
-        "cache" if ends("\\pip\\cache") || ends("\\uv\\cache") || ends("\\yarn\\cache") => rule("Pakkecache", Rebuild, "Pakker lastes ned igjen ved behov.", "Skjer av seg selv.", "Bruk pakkeverktøyets egen kommando for å tømme cachen."),
-        "temp" if ends("\\appdata\\local\\temp") => rule("Midlertidige filer", Review, "Aktive programmer og agentøkter kan bruke filer her nå.", "Kan ikke gjenskapes.", "Bruk Innstillinger > System > Lagring > Midlertidige filer."),
-        "$recycle.bin" => rule("Papirkurven", Review, "Filene forsvinner for godt.", "Kan ikke angres.", "Se gjennom papirkurven og tøm den selv."),
-        "windows.old" => rule("Tidligere Windows", Review, "Du mister muligheten til å gå tilbake til forrige versjon.", "Kan ikke angres.", "Bruk Innstillinger > System > Lagring > Midlertidige filer."),
-        "winsxs" => rule("Windows-komponenter", System, "Windows trenger denne mappen. Filer som deles med resten av Windows, er talt der de brukes.", "", ""),
-        "download" if ends("\\softwaredistribution\\download") => rule("Nedlastede oppdateringer", Review, "Windows laster ned det som trengs igjen.", "Skjer av seg selv.", "Bruk Innstillinger > System > Lagring > Midlertidige filer."),
-        "downloads" if path.matches('\\').count() == 3 && path.contains(":\\users\\") => rule("Nedlastinger", Review, "Kan inneholde filer du ikke har andre steder.", "Kan ikke gjenskapes automatisk.", "Åpne mappen og sorter etter størrelse."),
+        "node_modules" => What::NodeModules,
+        "target" if own & CACHETAG != 0 && parent & CARGO != 0 || own & RUSTC != 0 => What::RustTarget,
+        ".next" | ".nuxt" | ".turbo" | ".parcel-cache" if parent & PACKAGE != 0 => What::WebBuild,
+        "deriveddatacache" if parent & UPROJECT != 0 || ends("\\unrealengine\\common\\deriveddatacache") => What::UnrealCache,
+        "intermediate" if parent & UPROJECT != 0 => What::UnrealBuild,
+        ".venv" | "venv" => What::PythonEnv,
+        ".pnpm-store" => What::PnpmStore,
+        "store" if ends("\\pnpm\\store") => What::PnpmStore,
+        "npm-cache" => What::NpmCache,
+        "crashdumps" => What::CrashDumps,
+        "shadercache" if path.contains("\\steamapps\\") => What::SteamShaders,
+        "dxcache" | "dxccache" | "vkcache" | "d3dscache" => What::Shaders,
+        "cache" if ends("\\pip\\cache") || ends("\\uv\\cache") || ends("\\yarn\\cache") => What::PackageCache,
+        "temp" if ends("\\appdata\\local\\temp") => What::Temp,
+        "$recycle.bin" => What::RecycleBin,
+        "windows.old" => What::OldWindows,
+        "winsxs" => What::Components,
+        "download" if ends("\\softwaredistribution\\download") => What::Updates,
+        "downloads" if path.matches('\\').count() == 3 && path.contains(":\\users\\") => What::Downloads,
         _ => return None,
     })
 }
 
-fn match_file(path: &str) -> Option<Rule> {
-    use Class::*;
+fn match_file(path: &str) -> Option<What> {
     let name = path.rsplit('\\').next()?;
     Some(match name {
-        "pagefile.sys" => rule("Sidefil", System, "Gir programmer plass utover RAM. Mindre sidefil kan få spill og byggverktøy til å krasje.", "", ""),
-        "hiberfil.sys" => rule("Dvalefil", Review, "Du mister dvale og hurtigstart. Vanlig hvilemodus virker fortsatt.", "Kjør powercfg /h on som administrator.", "Kjør powercfg /h off i en terminal du selv åpner som administrator."),
-        "swapfile.sys" => rule("Vekslefil", System, "Brukes av Windows-apper.", "", ""),
-        n if [".iso", ".zip", ".7z", ".rar", ".exe", ".msi"].iter().any(|x| n.ends_with(x)) && path.contains("\\downloads\\") => {
-            rule("Nedlastet pakke", Review, "Sjekk at innholdet er pakket ut eller installert først.", "Last ned på nytt.", "Slett filen i Utforsker.")
-        }
+        "pagefile.sys" => What::PageFile,
+        "hiberfil.sys" => What::Hibernation,
+        "swapfile.sys" => What::SwapFile,
+        n if [".iso", ".zip", ".7z", ".rar", ".exe", ".msi"].iter().any(|x| n.ends_with(x)) && path.contains("\\downloads\\") => What::Installer,
         _ => return None,
     })
 }
 
-/// Øverste treff vinner, så samme plass aldri telles to ganger.
+fn mark(name: &str) -> u8 {
+    match name.to_ascii_lowercase().as_str() {
+        "cargo.toml" => CARGO,
+        "package.json" => PACKAGE,
+        "cachedir.tag" => CACHETAG,
+        ".rustc_info.json" => RUSTC,
+        n if n.ends_with(".uproject") => UPROJECT,
+        _ => 0,
+    }
+}
+
+/// Looks at a folder on disk now, with the same rules as the scan.
+pub fn rebuildable(p: &Path) -> Option<What> {
+    let marks = |d: &Path| {
+        let names = std::fs::read_dir(d).into_iter().flatten().flatten();
+        names.fold(0, |m, e| m | mark(&e.file_name().to_string_lossy()))
+    };
+    let low = p.to_string_lossy().to_lowercase();
+    match_dir(&low, low.rsplit('\\').next()?, marks(p), marks(p.parent()?))
+}
+
+/// The topmost match wins, so the same space is never counted twice.
 fn classify(t: &mut Tree, gpu: &str) {
-    let amd = gpu.contains("Radeon");
+    let amd = gpu.contains("Radeon") || gpu.contains("AMD");
     let mut hits: Vec<Hit> = vec![];
     let mut stack = vec![(0u32, t.root.to_string_lossy().trim_end_matches('\\').to_string())];
     while let Some((i, path)) = stack.pop() {
         let low = path.to_lowercase();
         let n = &t.nodes[i as usize];
-        let hit = if i == 0 {
+        let what = if i == 0 {
             None
         } else {
-            match_dir(&low, &n.name.to_lowercase(), n.marks, t.nodes[n.parent as usize].marks)
+            match match_dir(&low, &n.name.to_lowercase(), n.marks, t.nodes[n.parent as usize].marks) {
+                Some(What::Shaders) if amd && low.contains("\\nvidia\\") => Some(What::OldCardShaders),
+                w => w,
+            }
         };
-        // Cache fra et skjermkort som ikke lenger sitter i maskinen gir ingen nytte.
-        let hit = match hit {
-            Some(r) if r.title == "Shadercache" && amd && low.contains("\\nvidia\\") => Some(rule(
-                "Shadercache fra NVIDIA",
-                Class::Rebuild,
-                "Denne PC-en bruker et AMD-kort. Cachen gir trolig ingen nytte her.",
-                "Lages på nytt hvis du setter inn et NVIDIA-kort.",
-                "Slett innholdet i mappen i Utforsker.",
-            )),
-            h => h,
-        };
-        if let Some(r) = hit.filter(|_| n.bytes >= 50 << 20 || cfg!(test)) {
-            let title = match r.title {
-                "node_modules" | "Rust-byggefiler" | "Byggecache for nettprosjekt" | "Unreal-cache" | "Unreal-mellomfiler" | "Python-miljø" => {
-                    format!("{} i {}", r.title, t.nodes[n.parent as usize].name.trim_end_matches('\\'))
-                }
-                x => x.into(),
-            };
+        if let Some(what) = what.filter(|_| n.bytes >= 50 << 20 || cfg!(test)) {
+            let project = what.in_project().then(|| t.nodes[n.parent as usize].name.trim_end_matches('\\').to_string());
             let id = hits.len() as u32;
-            // Nedlastinger vises som sum, og enkeltfiler under den får ikke egne treff.
-            hits.push(Hit { node: Some(i), path: path.clone(), title, class: r.class, bytes: n.bytes, newest: n.newest, note: r.note, undo: r.undo, how: r.how });
+            hits.push(Hit { node: Some(i), path: path.clone(), what, project, bytes: n.bytes, newest: n.newest });
             t.nodes[i as usize].hit = Some(id);
             continue;
         }
         for (f, b) in &n.big {
             let p = format!("{path}\\{f}");
-            if let Some(r) = match_file(&p.to_lowercase()) {
-                hits.push(Hit { node: None, path: p, title: r.title.into(), class: r.class, bytes: *b, newest: 0, note: r.note, undo: r.undo, how: r.how });
+            if let Some(what) = match_file(&p.to_lowercase()) {
+                hits.push(Hit { node: None, path: p, what, project: None, bytes: *b, newest: 0 });
             }
         }
         for c in &n.children {
             stack.push((*c, format!("{path}\\{}", t.nodes[*c as usize].name)));
         }
     }
-    // Sorter etter størrelse og oppdater pekerne fra mappene.
+    // Sort by size, then point the folders at their new places.
     hits.sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.path.cmp(&b.path)));
     for (id, h) in hits.iter().enumerate() {
         if let Some(n) = h.node {
@@ -504,7 +645,38 @@ fn classify(t: &mut Tree, gpu: &str) {
     t.hits = hits;
 }
 
-/// Hele dager siden et FILETIME-tidspunkt.
+/// One folder of a made-up disk: path below the root, bytes, files, days since last change, and
+/// the names of files that identify it.
+pub type Made = (&'static str, u64, u64, u64, &'static [&'static str]);
+
+/// A tree without a disk behind it, for the demo and the tests.
+pub fn synthetic(root: &str, items: &[Made], gpu: &str) -> Tree {
+    let now = (crate::fmt::unix_now() as i64 + 11_644_473_600) * 10_000_000;
+    let mut nodes = vec![Node { name: root.into(), ..Default::default() }];
+    for (path, bytes, files, days, names) in items {
+        let mut at = 0u32;
+        for part in path.split('\\') {
+            let found = nodes.iter().position(|n| n.parent == at && n.name == part).filter(|i| *i > 0);
+            at = found.unwrap_or_else(|| {
+                nodes.push(Node { name: part.into(), parent: at, ..Default::default() });
+                nodes.len() - 1
+            }) as u32;
+        }
+        let n = &mut nodes[at as usize];
+        (n.bytes, n.files, n.newest) = (n.bytes + bytes, n.files + files, now - *days as i64 * 864_000_000_000);
+        for f in *names {
+            n.marks |= mark(f);
+            if mark(f) == 0 {
+                n.big.push(((*f).into(), *bytes));
+            }
+        }
+    }
+    let mut t = Tree { root: root.into(), nodes: finish(nodes), hits: vec![], denied: 0, links: 0, cloud: 0, hardlinks: 0, secs: 2.1, stopped: false };
+    classify(&mut t, gpu);
+    t
+}
+
+/// Whole days since a FILETIME.
 pub fn days_since(ft: i64) -> Option<u64> {
     if ft <= 0 {
         return None;
@@ -514,7 +686,7 @@ pub fn days_since(ft: i64) -> Option<u64> {
     Some(((now - unix).max(0) / 86400) as u64)
 }
 
-// ---- Referanse for «hva har vokst siden sist» ----
+// ---- Reference for "what has grown since last time" ----
 
 pub type Reference = std::collections::BTreeMap<String, u64>;
 
@@ -530,7 +702,7 @@ mod tests {
     use super::*;
     use std::fs;
 
-    /// Syntetiske mapper under target/. De blir liggende, så testene trenger ingen slettekode.
+    /// Made-up folders under target/. They are left there, so the tests need no code that deletes.
     fn dir(name: &str) -> PathBuf {
         let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/testdata").join(format!("{name}-{}", std::process::id()));
         fs::create_dir_all(&p).unwrap();
@@ -541,7 +713,7 @@ mod tests {
         fs::write(p, vec![7u8; kb * 1024]).unwrap();
     }
     fn run(p: &Path) -> Tree {
-        scan(p, &Default::default(), "AMD Radeon").unwrap()
+        scan(p, &Default::default(), "AMD Radeon", true).unwrap()
     }
     fn size(t: &Tree, name: &str) -> u64 {
         t.nodes.iter().filter(|n| n.name == name).map(|n| n.bytes).sum()
@@ -558,7 +730,7 @@ mod tests {
         assert_eq!(t.nodes[0].files, 3);
         assert_eq!(size(&t, "a"), 3072 * 1024);
         assert_eq!(t.denied, 0);
-        // Skråstrek og «..» skal gi samme svar.
+        // Forward slashes and ".." must give the same answer.
         let odd = PathBuf::from(format!("{}/a/..", d.display()).replace('\\', "/"));
         assert_eq!(run(&odd).nodes[0].bytes, t.nodes[0].bytes);
     }
@@ -583,25 +755,31 @@ mod tests {
         let d = dir("funn");
         file(d.join("rust/Cargo.toml"), 1);
         file(d.join("rust/target/a.bin"), 2048);
+        file(d.join("rust/target/.rustc_info.json"), 1);
+        file(d.join("annet/Cargo.toml"), 1);
+        file(d.join("annet/target/kart.bin"), 2048);
         file(d.join("bilder/target/a.bin"), 2048);
         file(d.join("web/node_modules/p/node_modules/q.bin"), 2048);
         file(d.join("NVIDIA/DXCache/c.bin"), 2048);
         let t = run(&d);
         let has = |end: &str| t.hits.iter().find(|h| h.path.ends_with(end));
-        assert_eq!(has("rust\\target").unwrap().class, Class::Rebuild);
-        assert!(has("bilder\\target").is_none(), "en vanlig mappe som heter target er ikke byggefiler");
-        // Nøstede node_modules skal ikke telles to ganger.
+        assert_eq!(has("rust\\target").unwrap().what, What::RustTarget);
+        assert_eq!(rebuildable(&d.join("rust").join("target")), Some(What::RustTarget));
+        assert_eq!(rebuildable(&d.join("bilder").join("target")), None);
+        assert!(has("annet\\target").is_none(), "Cargo.toml alone does not prove what target is");
+        assert!(has("bilder\\target").is_none(), "an ordinary folder called target is not build files");
+        // Nested node_modules must not be counted twice.
         assert_eq!(t.hits.iter().filter(|h| h.path.contains("node_modules")).count(), 1);
-        assert_eq!(has("DXCache").unwrap().title, "Shadercache fra NVIDIA");
+        assert_eq!(has("DXCache").unwrap().what, What::OldCardShaders);
     }
 
     #[test]
     fn stops_and_reports_bad_paths() {
-        assert!(scan(Path::new(r"C:\finnes\ikke\her"), &Default::default(), "").is_err());
-        assert!(scan(Path::new("relativ"), &Default::default(), "").is_err());
+        assert!(scan(Path::new(r"C:\finnes\ikke\her"), &Default::default(), "", false).is_err());
+        assert!(scan(Path::new("relativ"), &Default::default(), "", false).is_err());
         let p = Arc::new(Progress::default());
         p.stop.store(true, Relaxed);
-        assert!(scan(&dir("stopp"), &p, "").unwrap().stopped);
+        assert!(scan(&dir("stopp"), &p, "", false).unwrap().stopped);
     }
 
     #[test]

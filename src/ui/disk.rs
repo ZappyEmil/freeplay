@@ -1,448 +1,668 @@
+//! What takes the space on a disk, and what can safely be made again.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::Arc;
-use std::time::Duration;
 
-use eframe::egui::{self, Align, Color32, Layout, Rect, RichText, ScrollArea, Sense, Ui, WidgetInfo, Role, pos2, vec2};
+use egui::{Align2, Key, Rect, Role, Sense, Stroke, StrokeKind, Ui, WidgetInfo, pos2, vec2};
 
+use super::kit::*;
 use super::theme::*;
-use super::views::{Dir, arrow};
-use super::widgets::*;
-use super::App;
-use crate::fmt::{count, delta, gb};
-use crate::model::{GB, Snapshot};
-use crate::scan::{self, Class, Hit, Progress, Reference, Tree, days_since};
-use crate::sys::Volume;
-use crate::treemap::{self, R};
+use super::{App, Sheet};
+use crate::act::{Hands, Place};
+use crate::fmt::{GB, MB, ago, count, dec, delta, gb};
+use crate::i18n::t;
+use crate::model::Snapshot;
+use crate::scan::{self, Class, Hit, Progress, Reference, Route, Tree, days_since};
+use crate::tf;
+use crate::treemap::{R, layout};
 
-type Done = Result<Tree, String>;
+pub struct Job {
+    pub root: String,
+    pub progress: Arc<Progress>,
+    rx: Receiver<Result<Tree, String>>,
+}
 
 #[derive(Default)]
 pub struct DiskState {
+    /// The disk or folder being looked at, such as `C:\`.
+    pub root: Option<String>,
     pub path: String,
-    pub job: Option<(Arc<Progress>, Receiver<Done>, u64)>,
-    pub trees: Vec<Arc<Tree>>,
-    pub show: usize,
-    pub at: u32,
+    pub trees: BTreeMap<String, Arc<Tree>>,
+    /// Folder sizes from the scan before, and when that was.
+    pub before: HashMap<String, Reference>,
+    pub job: Option<Job>,
     pub error: Option<String>,
-    pub old: Option<Reference>,
-}
-
-fn class_color(c: Option<Class>) -> Color32 {
-    match c {
-        None => APPS,
-        Some(Class::Rebuild) => REBUILD,
-        Some(Class::Review) => REVIEW,
-        Some(Class::System) => UNKNOWN,
-    }
-}
-
-fn class_name(c: Class) -> &'static str {
-    match c {
-        Class::Rebuild => "Kan gjenskapes",
-        Class::Review => "Se på selv",
-        Class::System => "Windows",
-    }
-}
-
-fn age(ft: i64) -> Option<String> {
-    let d = days_since(ft)?;
-    Some(match d {
-        0 => "endret i dag".into(),
-        1 => "endret i går".into(),
-        d if d < 60 => format!("ikke endret på {d} dager"),
-        d => format!("ikke endret på {} måneder", d / 30),
-    })
+    pub at: u32,
+    pub open: Option<usize>,
+    /// Folders moved to the Recycle Bin since the scan.
+    pub moved: HashSet<String>,
+    pub moving: Option<(String, Receiver<Result<(), String>>)>,
+    more: bool,
 }
 
 impl DiskState {
-    pub fn poll(&mut self) {
-        let Some((_, rx, _)) = &self.job else { return };
-        let Ok(done) = rx.try_recv() else { return };
-        self.job = None;
-        match done {
-            Ok(t) => self.accept(t),
-            Err(e) => self.error = Some(e),
-        }
-    }
-
-    pub fn accept(&mut self, t: Tree) {
-        self.trees.retain(|x| x.root != t.root);
-        self.trees.push(Arc::new(t));
-        self.show = self.trees.len() - 1;
-        self.at = 0;
-        self.old = None;
-    }
-
-    pub fn segments(&self, v: &Volume, plan: &crate::plan::Plan) -> Vec<Seg> {
-        let used = v.total.saturating_sub(v.free);
-        let Some(t) = self.trees.iter().find(|t| t.is_volume() && !t.stopped && t.letter() == v.letter) else {
-            return vec![Seg::new(used, UNKNOWN, "I bruk, ikke skannet ennå", "Skann disken for å se hva som ligger her")];
-        };
-        let sum = |c: Class| t.hits.iter().filter(|h| h.class == c).map(|h| h.bytes).sum::<u64>();
-        let (rebuild, review, system) = (sum(Class::Rebuild), sum(Class::Review), sum(Class::System));
-        let seen = t.nodes[0].bytes.min(used);
-        let known = rebuild + review + system;
-        let inn = |c: Class| t.hits.iter().filter(|h| h.class == c && plan.has_path(&h.path)).map(|h| h.bytes).sum::<u64>();
-        let (p_rebuild, p_review) = (inn(Class::Rebuild), inn(Class::Review));
-        let out = |b: u64, c: Color32| Seg { planned: true, ..Seg::new(b, c, "I planen", "Frigis i planen") };
-        vec![
-            Seg::new(seen.saturating_sub(known), APPS, "Filer og programmer", "Alt som ikke er gjenkjent som noe spesielt"),
-            Seg::new(system, UNKNOWN, "Windows", "Systemfiler som Windows trenger"),
-            Seg { hatched: true, ..Seg::new(used - seen, UNKNOWN, "Ikke lesbart", "I bruk, men ikke synlig uten administratortilgang") },
-            Seg::new(review - p_review, REVIEW, "Se på selv", "Funn som kan være verdt å gå gjennom"),
-            Seg::new(rebuild - p_rebuild, REBUILD, "Kan gjenskapes", "Bygges eller lastes ned igjen ved behov"),
-            out(p_review, REVIEW),
-            out(p_rebuild, REBUILD),
-        ]
+    pub fn tree(&self) -> Option<&Arc<Tree>> {
+        self.root.as_ref().and_then(|r| self.trees.get(r))
     }
 }
 
 impl App {
-    pub fn start_scan(&mut self, root: PathBuf, used: u64, gpu: String, ctx: &egui::Context) {
-        let pr = Arc::new(Progress::default());
+    pub(super) fn poll_disk(&mut self) {
+        if let Some(r) = self.disk.job.as_ref().and_then(|j| j.rx.try_recv().ok()) {
+            let root = self.disk.job.take().unwrap().root;
+            match r {
+                Ok(tree) => {
+                    if !tree.stopped {
+                        if let Some(old) = self.files.reference(&tree.root) {
+                            self.disk.before.insert(root.clone(), old);
+                        }
+                        let _ = self.files.save_reference(&tree.root, &scan::reference(&tree));
+                    }
+                    self.disk.trees.insert(root.clone(), Arc::new(tree));
+                    self.disk.root = Some(root);
+                    (self.disk.at, self.disk.open, self.disk.more) = (0, None, false);
+                    self.disk.moved.clear();
+                }
+                Err(e) => self.disk.error = Some(e),
+            }
+        }
+        if let Some(r) = self.disk.moving.as_ref().and_then(|m| m.1.try_recv().ok()) {
+            let path = self.disk.moving.take().unwrap().0;
+            match r {
+                Ok(()) => {
+                    self.disk.moved.insert(path);
+                    self.disk.open = None;
+                    self.say(t("Flyttet til papirkurven. Plassen blir ledig når du tømmer den.", "Moved to the Recycle Bin. The space is freed when you empty it."));
+                }
+                Err(e) => self.say(e),
+            }
+        }
+    }
+
+    /// Shows the made-up disk at once. For tests and pictures.
+    pub fn scan_demo(&mut self) {
+        self.disk.root = Some("C:\\".into());
+        self.disk.trees.insert("C:\\".into(), Arc::new(crate::demo::tree('C')));
+    }
+
+    pub fn scan(&mut self, root: &str, s: &Snapshot, ctx: &egui::Context) {
+        if self.disk.job.is_some() {
+            return;
+        }
+        self.disk.error = None;
         let (tx, rx) = channel();
-        let (p, ctx) = (pr.clone(), ctx.clone());
+        let progress = Arc::new(Progress::default());
+        self.disk.job = Some(Job { root: root.into(), progress: progress.clone(), rx });
+        if let (Hands::Pretend(..), Some(c)) = (&self.hands, root.strip_suffix(":\\").and_then(|r| r.chars().next())) {
+            let _ = tx.send(Ok(crate::demo::tree(c)));
+            return;
+        }
+        let gpu = s.gpu.as_ref().map_or(String::new(), |g| g.name.clone());
+        let gentle = self.live.lock().unwrap().rec.is_some();
+        let (p, ctx) = (PathBuf::from(root), ctx.clone());
         std::thread::spawn(move || {
-            let _ = tx.send(scan::scan(&root, &p, &gpu));
+            let _ = tx.send(scan::scan(&p, &progress, &gpu, gentle));
             ctx.request_repaint();
         });
-        self.disk.error = None;
-        self.disk.job = Some((pr, rx, used));
+    }
+
+    pub fn recycle(&mut self, i: usize, ctx: &egui::Context) {
+        let Some(h) = self.disk.tree().and_then(|t| t.hits.get(i)).cloned() else { return };
+        let (tx, rx) = channel();
+        self.disk.moving = Some((h.path.clone(), rx));
+        let (hands, ctx) = (self.hands.clone(), ctx.clone());
+        let work = move || {
+            let r = match &hands {
+                // The demo's folders do not exist, so there is nothing to check.
+                Hands::Pretend(log, _) if !std::path::Path::new(&h.path).exists() => {
+                    log.lock().unwrap().push(format!("recycle {}", h.path));
+                    Ok(())
+                }
+                _ => hands.recycle(&h.path, h.bytes),
+            };
+            let _ = tx.send(r);
+            ctx.request_repaint();
+        };
+        std::thread::spawn(work);
     }
 
     pub(super) fn disk_view(&mut self, ui: &mut Ui, s: &Snapshot) {
-        let mut start: Option<(PathBuf, u64)> = None;
-        ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("Disk").font(bold(26.0)));
-            ui.add_space(12.0);
-            ui.add_enabled_ui(self.disk.job.is_none(), |ui| {
-                for v in s.volumes.iter().filter(|v| v.total > 2 * GB as u64) {
-                    if ui.button(format!("Skann {}:", v.letter)).on_hover_text(format!("{} ledig av {}", gb(v.free), gb(v.total))).clicked() {
-                        start = Some((PathBuf::from(format!("{}:\\", v.letter)), v.total - v.free));
-                    }
-                }
-                let e = ui.add(egui::TextEdit::singleline(&mut self.disk.path).hint_text("eller en mappe, C:\\…").desired_width(220.0).margin(vec2(10.0, 7.0)));
-                let enter = e.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                let ready = !self.disk.path.trim().is_empty();
-                if (ui.add_enabled(ready, egui::Button::new("Skann mappen")).clicked() || enter) && ready {
-                    start = Some((PathBuf::from(self.disk.path.trim().trim_matches('"')), 0));
-                }
-            });
-        });
-        if let Some((p, used)) = start {
-            let gpu = s.gpu.as_ref().map_or(String::new(), |g| g.name.clone());
-            self.start_scan(p, used, gpu, ui.ctx());
-        }
-        if let Some(e) = &self.disk.error {
-            ui.label(RichText::new(e).color(BAD));
-        }
-        if let Some((p, _, used)) = &self.disk.job {
-            ui.ctx().request_repaint_after(Duration::from_millis(120));
-            let (f, b) = (p.files.load(Relaxed), p.bytes.load(Relaxed));
-            ui.add_space(8.0);
-            card(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(format!("Leser mappelister. {} filer, {}", count(f), gb(b)));
-                    if ui.button("Avbryt").clicked() {
-                        p.stop.store(true, Relaxed);
-                    }
-                });
-                if *used > 0 {
-                    ui.add(egui::ProgressBar::new((b as f32 / *used as f32).min(0.99)).fill(APPS).desired_height(8.0));
-                }
-            });
-            return;
-        }
-        let Some(tree) = self.disk.trees.get(self.disk.show).cloned() else {
-            ui.add_space(12.0);
-            card(ui, |ui| {
-                title(ui, "Velg en disk å skanne");
-                note(ui, "Spillrom leser bare navn og størrelser, aldri innholdet i filene. En hel systemdisk tar vanligvis under et halvt minutt.");
-            });
-            return;
-        };
-        if self.disk.trees.len() > 1 {
-            ui.horizontal_wrapped(|ui| {
-                note(ui, "Viser");
-                for i in 0..self.disk.trees.len() {
-                    let n = self.disk.trees[i].root.display().to_string();
-                    if ui.add(egui::Button::new(n).selected(i == self.disk.show)).clicked() {
-                        self.disk.show = i;
-                        self.disk.at = 0;
-                        self.disk.old = None;
-                    }
-                }
-            });
-        }
-        let rebuild: u64 = tree.hits.iter().filter(|h| h.class == Class::Rebuild).map(|h| h.bytes).sum();
-        let mut line = format!("{} i {} {}. {} kan gjenskapes.", gb(tree.nodes[0].bytes), count(tree.nodes[0].files), if tree.nodes[0].files == 1 { "fil" } else { "filer" }, gb(rebuild));
-        if tree.denied > 0 {
-            line += &format!(" {} mapper kunne ikke leses uten administrator.", count(tree.denied));
-        }
-        if tree.stopped {
-            line = format!("Avbrutt. Tallene er ufullstendige. {line}");
-        }
-        note(ui, line).on_hover_text(format!(
-            "{} filnavn peker til samme fil som et annet navn, og er talt én gang.\n{} koblinger er ikke fulgt.\n{} filer eller mapper ligger bare i skyen.",
-            count(tree.hardlinks), count(tree.links), count(tree.cloud)
-        ));
+        say(ui, t("Hvor plassen er blitt av", "Where the space went"), bold(30.0), TEXT);
         ui.add_space(6.0);
+        if self.disk.root.is_none() {
+            self.disk.root = s.volumes.first().map(|v| format!("{}:\\", v.letter));
+        }
+        for v in &s.volumes {
+            self.volume(ui, v, ui.available_width());
+        }
+        self.scan_bar(ui, s);
+        if let Some(t) = self.disk.tree().cloned() {
+            self.tree_view(ui, &t);
+        }
+        self.games_on_disk(ui);
+    }
 
-        let size = ui.available_size();
-        if size.x >= 860.0 {
-            let side = (size.x * 0.36).clamp(330.0, 460.0);
-            ui.horizontal_top(|ui| {
-                ui.spacing_mut().item_spacing.x = 16.0;
-                ui.allocate_ui_with_layout(vec2(size.x - side - 16.0, size.y), Layout::top_down(Align::Min), |ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
-                    self.map(ui, &tree, size.y);
-                });
-                ui.allocate_ui_with_layout(vec2(side, size.y), Layout::top_down(Align::Min), |ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
-                    self.hits(ui, &tree);
-                });
-            });
-        } else {
-            ScrollArea::vertical().id_salt("disk-smal").auto_shrink(false).show(ui, |ui| {
-                self.map(ui, &tree, (size.y * 0.6).max(300.0));
-                ui.add_space(12.0);
-                self.hits(ui, &tree);
-            });
+    fn volume(&mut self, ui: &mut Ui, v: &crate::sys::Volume, w: f32) {
+        let root = format!("{}:\\", v.letter);
+        let on = self.disk.root.as_ref() == Some(&root);
+        let (r, resp) = ui.allocate_exact_size(vec2(w, 46.0), Sense::click());
+        let label = if v.label.is_empty() { format!("{}:", v.letter) } else { format!("{}:  {}", v.letter, v.label) };
+        resp.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, on, tf!("{label}, {} ledig av {}", "{label}, {} free of {}", gb(v.free), gb(v.total))));
+        if on || resp.hovered() {
+            ui.painter().rect_filled(r, 2, if on { PANEL } else { BASE.lerp_to_gamma(PANEL, 0.5) });
+        }
+        if on {
+            ui.painter().rect_filled(Rect::from_min_size(r.min, vec2(3.0, r.height())), 0, TEXT);
+        }
+        let lw = (w * 0.26).clamp(96.0, 190.0);
+        fit_text(ui, pos2(r.left() + 16.0, r.center().y), lw - 22.0, &label, if on { bold(15.0) } else { medium(15.0) }, TEXT);
+        let free = tf!("{} ledig", "{} free", gb(v.free));
+        let rw = 118.0;
+        let x0 = r.left() + lw;
+        let x1 = r.right() - rw;
+        let used = v.total.saturating_sub(v.free) as f64 / v.total.max(1) as f64;
+        let low = v.free < (20.0 * GB) as u64 && used > 0.88;
+        let bar = Rect::from_min_max(pos2(x0, r.center().y - 8.0), pos2(x1, r.center().y + 8.0));
+        ui.painter().rect_filled(bar, 0, if on { BASE } else { PANEL });
+        ui.painter().rect_filled(Rect::from_min_max(bar.min, pos2(x0 + bar.width() * used as f32, bar.bottom())), 1, BLOCK);
+        for x in [bar.left() - 1.0, bar.right()] {
+            ui.painter().vline(x, (bar.top() - 4.0)..=(bar.bottom() + 4.0), Stroke::new(2.0, TEXT));
+        }
+        text(ui, pos2(r.right() - 12.0, r.center().y), Align2::RIGHT_CENTER, &free, medium(15.0), if low { SHORT } else { TEXT });
+        if resp.has_focus() {
+            ui.painter().rect_stroke(r, 2, Stroke::new(1.5, TEXT), StrokeKind::Inside);
+        }
+        if resp.clicked() {
+            self.disk.root = Some(root);
+            (self.disk.at, self.disk.open) = (0, None);
         }
     }
 
-    fn map(&mut self, ui: &mut Ui, t: &Tree, h: f32) {
-        // Brødsmuler
-        let mut chain = vec![self.disk.at];
-        while let Some(&i) = chain.last().filter(|i| **i != 0) {
-            chain.push(t.nodes[i as usize].parent);
-        }
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
-            for (n, i) in chain.iter().rev().enumerate() {
-                if n > 0 {
-                    let (r, _) = ui.allocate_exact_size(vec2(12.0, 20.0), Sense::hover());
-                    arrow(ui, r.center(), Dir::Right, DIM);
+    fn scan_bar(&mut self, ui: &mut Ui, s: &Snapshot) {
+        ui.add_space(10.0);
+        if let Some(j) = &self.disk.job {
+            let (f, b) = (j.progress.files.load(Relaxed), j.progress.bytes.load(Relaxed));
+            ui.horizontal_wrapped(|ui| {
+                say(ui, tf!("Leser mappelistene på {} …", "Reading the folder lists on {} …", j.root), medium(15.0), TEXT);
+                note(ui, tf!("{} filer, {}", "{} files, {}", count(f), gb(b)));
+                if button(ui, t("Stopp", "Stop"), Look::Plain).clicked() {
+                    j.progress.stop.store(true, Relaxed);
                 }
-                let last = n + 1 == chain.len();
-                let name = RichText::new(&t.nodes[*i as usize].name).font(if last { bold(14.0) } else { body(14.0) });
-                if ui.add(egui::Button::new(name).frame(false)).clicked() {
+            });
+            ui.request_repaint_after(std::time::Duration::from_millis(120));
+            return;
+        }
+        let root = self.disk.root.clone().unwrap_or_default();
+        let have = self.disk.tree().is_some();
+        let mut go = None;
+        ui.horizontal_wrapped(|ui| {
+            let l = if have { tf!("Les {root} på nytt", "Read {root} again") } else { tf!("Finn plasstyvene på {root}", "Find what fills {root}") };
+            if button(ui, &l, if have { Look::Plain } else { Look::Main }).clicked() {
+                go = Some(root.clone());
+            }
+            let e = egui::TextEdit::singleline(&mut self.disk.path)
+                .hint_text(t("eller skriv en mappe", "or type a folder"))
+                .desired_width(220.0)
+                .margin(egui::Margin::symmetric(10, 8));
+            let r = ui.add(e);
+            if !self.disk.path.trim().is_empty() {
+                let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                if button(ui, t("Les mappen", "Read the folder"), Look::Plain).clicked() || enter {
+                    go = Some(self.disk.path.trim().trim_matches('"').to_string());
+                }
+            }
+        });
+        if !have {
+            note(ui, t("Leser bare navn og størrelser, aldri innhold. Tar vanligvis noen sekunder.", "Reads names and sizes only, never contents. Usually takes a few seconds."));
+        }
+        if let Some(e) = &self.disk.error {
+            say(ui, e.clone(), medium(15.0), SHORT);
+        }
+        if let Some(p) = go {
+            self.scan(&p, s, ui.ctx());
+        }
+    }
+
+    fn tree_view(&mut self, ui: &mut Ui, tree: &Arc<Tree>) {
+        ui.add_space(16.0);
+        let wide = ui.available_width() >= 940.0;
+        if wide {
+            let w = ui.available_width();
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                ui.vertical(|ui| {
+                    ui.set_width(w * 0.54 - 20.0);
+                    self.map(ui, tree, 470.0);
+                });
+                ui.add_space(40.0);
+                ui.vertical(|ui| {
+                    ui.set_width(w * 0.46 - 20.0);
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    self.findings(ui, tree);
+                });
+            });
+        } else {
+            self.findings(ui, tree);
+            ui.add_space(16.0);
+            self.map(ui, tree, 320.0);
+        }
+    }
+
+    fn map(&mut self, ui: &mut Ui, tree: &Arc<Tree>, h: f32) {
+        heading(ui, t("Kart", "Map"));
+        if self.disk.at as usize >= tree.nodes.len() {
+            self.disk.at = 0;
+        }
+        // Where we are, each step clickable.
+        let mut trail = vec![];
+        let mut i = self.disk.at;
+        loop {
+            trail.push(i);
+            if i == 0 {
+                break;
+            }
+            i = tree.nodes[i as usize].parent;
+        }
+        trail.reverse();
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            let n = trail.len();
+            for (k, i) in trail.iter().enumerate() {
+                let node = &tree.nodes[*i as usize];
+                let last = k + 1 == n;
+                if last {
+                    say(ui, format!("{}  {}", node.name, gb(node.bytes)), medium(15.0), TEXT);
+                } else if button(ui, &node.name, Look::Quiet).clicked() {
                     self.disk.at = *i;
                 }
             }
-            note(ui, format!("  {}", gb(t.nodes[self.disk.at as usize].bytes)));
         });
-        let area_h = (h - 92.0).max(200.0);
-        let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), area_h), Sense::click());
-        resp.widget_info(|| WidgetInfo::labeled(Role::Image, true, format!("Kart over {}", t.nodes[self.disk.at as usize].name)));
-        let mut hot: Option<Tile> = None;
-        draw(ui, t, self.disk.at, None, rect, 0, resp.hover_pos(), &mut hot);
-        if let Some(tile) = hot {
-            ui.painter().rect_stroke(tile.rect, 3, egui::Stroke::new(2.0, TEXT), egui::StrokeKind::Inside);
-            if resp.clicked()
-                && let Some(d) = tile.dir.filter(|d| !t.nodes[*d as usize].children.is_empty() || !t.nodes[*d as usize].big.is_empty())
-            {
-                self.disk.at = d;
-            }
-            resp.on_hover_text_at_pointer(tile.tip);
+        let (all, r) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::click());
+        let node = &tree.nodes[self.disk.at as usize];
+        name(&r, tf!("Kart over {}", "Map of {}", node.name));
+        let mut m = Map { tree, moved: &self.disk.moved, over: r.hover_pos(), hint: None, target: None };
+        m.folder(ui, self.disk.at, all, 0);
+        let (hint, target) = (m.hint, m.target);
+        if target.is_some() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
-        ui.add_space(2.0);
-        legend(ui, &[(APPS, "Vanlige filer", false), (REBUILD, "Kan gjenskapes", false), (REVIEW, "Se på selv", false), (UNKNOWN, "Windows", false)]);
-    }
-
-    fn hits(&mut self, ui: &mut Ui, t: &Tree) {
-        self.growth(ui, t);
-        title(ui, "Funn");
-        if t.hits.is_empty() {
-            note(ui, "Ingen kjente cacher eller byggefiler over 50 MB her. Bruk kartet for å finne det som er stort.");
-            return;
+        if let Some(i) = target.filter(|_| r.clicked()) {
+            self.disk.at = i;
         }
-        let mut go = None;
-        ScrollArea::vertical().id_salt("funn").auto_shrink(false).show(ui, |ui| {
-            for h in t.hits.iter().take(80) {
-                egui::Frame::new().fill(PANEL).corner_radius(8).inner_margin(12).show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        let w = ui.available_width() - 78.0;
-                        let (r, _) = ui.allocate_exact_size(vec2(w, 20.0), Sense::hover());
-                        fit_text(ui, r.left_center(), w, &h.title, bold(14.0), TEXT);
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.label(RichText::new(gb(h.bytes)).font(bold(14.0))));
-                    });
-                    ui.horizontal(|ui| {
-                        let (r, _) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
-                        ui.painter().rect_filled(r, 3, class_color(Some(h.class)));
-                        let a = age(h.newest).map_or(String::new(), |a| format!(", {a}"));
-                        note(ui, format!("{}{a}", class_name(h.class))).on_hover_text(&h.path);
-                    });
-                    ui.add(egui::Label::new(RichText::new(h.note).font(body(13.0)).color(DIM)).wrap());
-                    ui.horizontal(|ui| {
-                        if h.class.plannable() {
-                            let on = self.plan.has_path(&h.path);
-                            if ui.add(egui::Button::new(if on { "I planen" } else { "Til plan" }).selected(on)).clicked() {
-                                self.plan.toggle_hit(h, t.letter());
-                            }
-                        }
-                        if let Some(n) = parent_of(t, h)
-                            && ui.button("Vis i kartet").clicked()
-                        {
-                            go = Some(n);
-                        }
-                    });
-                });
-                ui.add_space(2.0);
-            }
-            if t.hits.len() > 80 {
-                note(ui, format!("{} mindre funn er ikke vist.", t.hits.len() - 80));
-            }
-        });
-        if let Some(n) = go {
-            self.disk.at = n;
+        if let Some(s) = hint {
+            r.on_hover_text_at_pointer(s);
         }
-    }
-
-    /// Sammenligner med en referanse brukeren selv har lagret.
-    fn growth(&mut self, ui: &mut Ui, t: &Tree) {
-        let name: String = t.root.to_string_lossy().chars().map(|c| if c.is_alphanumeric() { c } else { '_' }).collect();
-        let file = self.out_dir.join(format!("referanse-{name}.json"));
-        if self.disk.old.is_none() {
-            self.disk.old = Some(std::fs::read(&file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default());
-        }
-        if t.stopped {
-            return;
-        }
-        let old = self.disk.old.clone().unwrap_or_default();
-        if !old.is_empty() {
-            title(ui, "Endret siden referansen");
-            let ch = changes(&old, &scan::reference(t));
-            if ch.is_empty() {
-                note(ui, "Ingen mapper har endret seg mer enn 50 MB.");
-            }
-            for (p, d) in ch.iter().take(6) {
-                ui.horizontal(|ui| {
-                    let w = ui.available_width() - 84.0;
-                    let (r, resp) = ui.allocate_exact_size(vec2(w, 20.0), Sense::hover());
-                    let short: String = if p.chars().count() > 44 { format!("…{}", p.chars().skip(p.chars().count() - 43).collect::<String>()) } else { p.clone() };
-                    fit_text(ui, r.left_center(), w, &short, body(13.0), DIM);
-                    resp.on_hover_text(p);
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.label(RichText::new(delta(*d)).font(bold(13.0))));
-                });
-            }
-        }
-        if ui.button(if old.is_empty() { "Lagre som referanse" } else { "Oppdater referansen" })
-            .on_hover_text("Lagrer mappestørrelsene ved siden av programmet, så neste skann viser hva som har vokst.")
-            .clicked()
-        {
-            let r = scan::reference(t);
-            let res = std::fs::create_dir_all(&self.out_dir)
-                .and_then(|()| std::fs::write(&file, serde_json::to_vec(&r).unwrap_or_default()));
-            match res {
-                Ok(()) => {
-                    self.disk.old = Some(r);
-                    self.say("Referansen er lagret. Neste skann viser hva som har endret seg.");
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 18.0;
+            for (c, h, s) in [
+                (BLOCK, false, t("Kan lages på nytt", "Can be made again")),
+                (RAISED, false, t("Mapper", "Folders")),
+                (PANEL, true, t("Trengs av Windows", "Needed by Windows")),
+            ] {
+                let w = width(ui, s, body(13.0));
+                let (a, resp) = ui.allocate_exact_size(vec2(w + 18.0, 18.0), Sense::hover());
+                name(&resp, s);
+                let b = Rect::from_center_size(a.left_center() + vec2(5.5, 0.0), vec2(11.0, 11.0));
+                ui.painter().rect_filled(b, 1, c);
+                if h {
+                    hatch(ui, b, 4.0, Stroke::new(1.0, DRAFT));
                 }
-                Err(e) => self.say(format!("Kunne ikke lagre: {e}")),
+                text(ui, a.left_center() + vec2(18.0, 0.0), Align2::LEFT_CENTER, s, body(13.0), DIM);
             }
-        }
-        ui.add_space(10.0);
-    }
-}
-
-/// Dypeste mapper som forklarer endringen, uten å gjenta forelderen.
-pub fn changes(old: &Reference, new: &Reference) -> Vec<(String, i64)> {
-    const MIN: u64 = 50 << 20;
-    let mut d: Vec<(String, i64)> = old
-        .keys()
-        .chain(new.keys().filter(|k| !old.contains_key(*k)))
-        .map(|k| (k.clone(), new.get(k).copied().unwrap_or(0) as i64 - old.get(k).copied().unwrap_or(0) as i64))
-        .filter(|x| x.1.unsigned_abs() >= MIN)
-        .collect();
-    let all = d.clone();
-    d.retain(|(p, v)| {
-        let prefix = format!("{}\\", p.trim_end_matches('\\'));
-        // Forelderen utgår når én undermappe står for det meste av endringen.
-        !all.iter().any(|(q, w)| q.starts_with(&prefix) && w.signum() == v.signum() && w.unsigned_abs() * 10 >= v.unsigned_abs() * 8)
-    });
-    d.sort_by_key(|x| std::cmp::Reverse(x.1.unsigned_abs()));
-    d
-}
-
-fn parent_of(t: &Tree, h: &Hit) -> Option<u32> {
-    match h.node {
-        Some(n) => Some(t.nodes[n as usize].parent),
-        None => t.nodes.iter().position(|n| n.big.iter().any(|b| h.path.ends_with(&b.0) && b.1 == h.bytes)).map(|i| i as u32),
-    }
-}
-
-struct Tile {
-    rect: Rect,
-    dir: Option<u32>,
-    tip: String,
-}
-
-#[allow(clippy::too_many_arguments)]
-fn draw(ui: &Ui, t: &Tree, i: u32, inherited: Option<Class>, area: Rect, depth: u8, ptr: Option<egui::Pos2>, hot: &mut Option<Tile>) {
-    let n = &t.nodes[i as usize];
-    // Undermapper, store filer og én samlepost for resten.
-    let mut items: Vec<(f64, Option<u32>, &str)> = n
-        .children
-        .iter()
-        .map(|c| (t.nodes[*c as usize].bytes as f64, Some(*c), t.nodes[*c as usize].name.as_str()))
-        .chain(n.big.iter().map(|b| (b.1 as f64, None, b.0.as_str())))
-        .collect();
-    let rest = n.bytes as f64 - items.iter().map(|x| x.0).sum::<f64>();
-    if rest > 0.0 {
-        items.push((rest, None, "Små filer"));
-    }
-    items.sort_by(|a, b| b.0.total_cmp(&a.0));
-    let vals: Vec<f64> = items.iter().map(|x| x.0).collect();
-    let rects = treemap::layout(&vals, R { x: area.left(), y: area.top(), w: area.width(), h: area.height() });
-    for ((bytes, dir, name), r) in items.into_iter().zip(rects) {
-        if r.w < 4.0 || r.h < 4.0 {
-            continue;
-        }
-        let rect = Rect::from_min_size(pos2(r.x, r.y), vec2(r.w - 2.0, r.h - 2.0));
-        let class = inherited.or_else(|| match dir {
-            Some(d) => t.nodes[d as usize].hit.map(|h| t.hits[h as usize].class),
-            None => t.hits.iter().find(|h| h.node.is_none() && h.bytes == bytes as u64 && h.path.ends_with(name)).map(|h| h.class),
         });
-        let c = class_color(class);
-        let nested = depth < 4 && class != Some(Class::System) && dir.is_some_and(|d| !t.nodes[d as usize].children.is_empty() || t.nodes[d as usize].big.len() > 1);
-        let split = nested && {
-            // Dypere nivåer deles bare når flaten er stor nok til å leses.
-            let k = depth as f32;
-            rect.width() > 90.0 + 45.0 * k && rect.height() > 64.0 + 30.0 * k
-        };
-        if ptr.is_some_and(|p| rect.contains(p)) {
-            let d = dir.map(|d| &t.nodes[d as usize]);
-            let mut tip = format!("{name}\n{}", gb(bytes as u64));
-            if let Some(d) = d {
-                tip += &format!(" i {} filer", count(d.files));
-                if let Some(a) = age(d.newest) {
-                    tip += &format!(", {a}");
-                }
-            }
-            if let Some(c) = class {
-                tip += &format!("\n{}", class_name(c));
-            }
-            *hot = Some(Tile { rect, dir: dir.or((depth > 0).then_some(i)), tip });
+        let p = tree.path(self.disk.at).to_string_lossy().to_string();
+        if button(ui, t("Åpne i Utforsker", "Open in Explorer"), Look::Quiet).clicked() {
+            self.open(Place::Folder(p));
         }
-        let label = |col: Color32, y: f32| {
-            fit_text(ui, pos2(rect.left() + 7.0, y), rect.width() - 14.0, &format!("{name}  {}", gb(bytes as u64)), body(12.5), col);
-        };
-        if split {
-            ui.painter().rect_filled(rect, 4, c.lerp_to_gamma(BG, 0.72));
-            label(TEXT, rect.top() + 11.0);
-            let inner = Rect::from_min_max(rect.min + vec2(3.0, 22.0), rect.max - vec2(1.0, 1.0));
-            draw(ui, t, dir.unwrap(), class, inner, depth + 1, ptr, hot);
+        self.scan_facts(ui, tree);
+    }
+
+    /// What the figures cover and what they do not.
+    fn scan_facts(&self, ui: &mut Ui, tree: &Tree) {
+        let mut v = vec![tf!("{} filer lest på {} s.", "{} files read in {} s.", count(tree.nodes[0].files), dec(tree.secs, 1))];
+        if tree.stopped {
+            v.push(t("Stoppet før alt var lest, så summene er for lave.", "Stopped before everything was read, so the sums are too low.").into());
+        }
+        if tree.denied > 0 {
+            v.push(tf!("{} mapper krever administrator og er ikke med.", "{} folders need administrator rights and are left out.", count(tree.denied)));
+        }
+        if tree.hardlinks > 0 {
+            v.push(tf!("{} filer har flere navn og er talt én gang.", "{} files have several names and are counted once.", count(tree.hardlinks)));
+        }
+        if tree.cloud > 0 {
+            v.push(tf!("{} filer ligger bare i skyen.", "{} files are only in the cloud.", count(tree.cloud)));
+        }
+        // What Windows counts as used and the folder lists do not show.
+        let used = self.live.lock().unwrap().snap.as_ref().and_then(|s| s.volumes.iter().find(|d| d.letter == tree.letter()).map(|d| d.total - d.free.min(d.total)));
+        if let Some(gap) = used.filter(|_| tree.is_volume() && !tree.stopped).and_then(|u| u.checked_sub(tree.nodes[0].bytes)).filter(|g| *g > GB as u64) {
+            v.push(tf!(
+                "Windows regner {} mer som brukt. Det er som regel gjenopprettingspunkter, mapper uten tilgang og filsystemets egne data.",
+                "Windows counts {} more as used. That is usually restore points, folders without access and the file system's own data.", gb(gap)
+            ));
+        }
+        say(ui, v.join(" "), body(13.0), DIM);
+    }
+
+    fn findings(&mut self, ui: &mut Ui, tree: &Arc<Tree>) {
+        let left = |h: &&Hit| !self.disk.moved.contains(&h.path);
+        let sum: u64 = tree.hits.iter().filter(left).filter(|h| h.what.route() == Route::Recycle).map(|h| h.bytes).sum();
+        heading(ui, if sum > 0 { tf!("{} kan lages på nytt", "{} can be made again", gb(sum)) } else { t("Ingenting opplagt å rydde", "Nothing obvious to clear").into() });
+        note(ui, if sum > 0 {
+            t("Byggefiler og pakkecache. Alt annet må du vurdere selv.", "Build files and package caches. The rest is for you to judge.")
         } else {
-            // Små filer dempes litt, så mapper og store filer trer frem.
-            let fill = if name == "Små filer" && dir.is_none() { c.lerp_to_gamma(BG, 0.45) } else { c.lerp_to_gamma(BG, 0.08) };
-            ui.painter().rect_filled(rect, 3, fill);
-            if rect.width() > 54.0 && rect.height() > 20.0 {
-                label(if name == "Små filer" { TEXT } else { INK }, (rect.top() + 12.0).min(rect.center().y));
+            t("Spillrom fant ingen byggefiler eller pakkecache over 50 MB.", "Spillrom found no build files or package caches over 50 MB.")
+        });
+        ui.add_space(4.0);
+        // What can be made again first, then what needs a look. Windows' own last.
+        let mut order: Vec<usize> = (0..tree.hits.len()).collect();
+        order.sort_by_key(|i| match tree.hits[*i].what.class() {
+            Class::Rebuild => 0,
+            Class::Review => 1,
+            Class::System => 2,
+        });
+        let n = order.len();
+        if !self.disk.more {
+            order.truncate(8);
+        }
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            for i in order {
+                self.finding(ui, i, &tree.hits[i]);
+            }
+        });
+        if n > 8 {
+            let l = if self.disk.more { t("Vis færre", "Show fewer").to_string() } else { tf!("Vis alle {n}", "Show all {n}") };
+            if button(ui, &l, Look::Quiet).clicked() {
+                self.disk.more = !self.disk.more;
             }
         }
+        self.growth(ui, tree);
+    }
+
+    fn finding(&mut self, ui: &mut Ui, i: usize, h: &Hit) {
+        let open = self.disk.open == Some(i);
+        let gone = self.disk.moved.contains(&h.path);
+        let w = ui.available_width();
+        let (r, resp) = ui.allocate_exact_size(vec2(w, 48.0), Sense::click());
+        let title = h.title();
+        if open || resp.hovered() {
+            ui.painter().rect_filled(r, 2, PANEL);
+        }
+        if !open {
+            ui.painter().hline(r.x_range(), r.bottom() - 0.5, Stroke::new(1.0, LINE));
+        }
+        arrow(ui, pos2(r.left() + 9.0, r.center().y), open, DIM);
+        let tag = Rect::from_center_size(pos2(r.left() + 29.0, r.center().y), vec2(11.0, 11.0));
+        match h.what.class() {
+            Class::Rebuild => drop(ui.painter().rect_filled(tag, 1, BLOCK)),
+            Class::Review => drop(ui.painter().rect_stroke(tag, 1, Stroke::new(1.5, DRAFT), StrokeKind::Inside)),
+            Class::System => hatch(ui, tag, 4.0, Stroke::new(1.0, DRAFT)),
+        }
+        let ink = if gone { DIM } else { TEXT };
+        fit_text(ui, pos2(r.left() + 44.0, r.center().y - 8.5), w - 140.0, &title, medium(15.0), ink);
+        let sub = if gone {
+            t("I papirkurven", "In the Recycle Bin").to_string()
+        } else {
+            let class = match h.what.class() {
+                Class::Rebuild => t("Kan lages på nytt", "Can be made again"),
+                Class::Review => t("Se selv", "Take a look"),
+                Class::System => t("La være", "Leave it"),
+            };
+            match days_since(h.newest) {
+                Some(d) => tf!("{class}, endret {}", "{class}, changed {}", ago(d)),
+                None => class.into(),
+            }
+        };
+        resp.widget_info(|| WidgetInfo::selected(Role::Button, true, open, format!("{title}, {}, {sub}", gb(h.bytes))));
+        fit_text(ui, pos2(r.left() + 44.0, r.center().y + 9.5), w - 140.0, &sub, body(13.0), DIM);
+        text(ui, pos2(r.right() - 8.0, r.center().y), Align2::RIGHT_CENTER, &gb(h.bytes), medium(15.0), ink);
+        if resp.has_focus() {
+            ui.painter().rect_stroke(r, 2, Stroke::new(1.5, TEXT), StrokeKind::Inside);
+        }
+        if resp.clicked() {
+            self.disk.open = if open { None } else { Some(i) };
+            if let Some(n) = h.node.filter(|_| !open) {
+                self.disk.at = self.disk.tree().map_or(0, |t| t.nodes[n as usize].parent);
+            }
+        }
+        if !open {
+            return;
+        }
+        egui::Frame::new().fill(PANEL).inner_margin(egui::Margin { left: 44, right: 14, top: 0, bottom: 14 }).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing = vec2(18.0, 6.0);
+            say(ui, h.path.clone(), body(13.0), DIM);
+            say(ui, h.what.note(), body(15.0), TEXT);
+            if !h.what.undo().is_empty() {
+                note(ui, tf!("Få det tilbake: {}", "Get it back: {}", h.what.undo()));
+            }
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 16.0;
+                let busy = self.disk.moving.as_ref().is_some_and(|m| m.0 == h.path);
+                match h.what.route() {
+                    _ if gone => {
+                        if button(ui, t("Åpne papirkurven", "Open the Recycle Bin"), Look::Plain).clicked() {
+                            self.open(Place::RecycleBin);
+                        }
+                    }
+                    Route::Recycle if busy => {
+                        note(ui, t("Flytter …", "Moving …"));
+                    }
+                    Route::Recycle => {
+                        if button(ui, t("Flytt til papirkurven …", "Move to the Recycle Bin …"), Look::Plain).clicked() {
+                            self.sheet = Some(Sheet::Recycle(i));
+                        }
+                    }
+                    Route::Settings => {
+                        if button(ui, t("Åpne Lagring i Windows", "Open Storage in Windows"), Look::Plain).clicked() {
+                            self.open(Place::TempFiles);
+                        }
+                    }
+                    Route::Bin => {
+                        if button(ui, t("Åpne papirkurven", "Open the Recycle Bin"), Look::Plain).clicked() {
+                            self.open(Place::RecycleBin);
+                        }
+                    }
+                    Route::Command(c) => {
+                        note(ui, t("Kjør selv:", "Run it yourself:"));
+                        say(ui, c, medium(15.0), TEXT);
+                        if button(ui, t("Kopier", "Copy"), Look::Plain).clicked() {
+                            ui.ctx().copy_text(c.into());
+                            self.say(t("Kopiert.", "Copied."));
+                        }
+                    }
+                    Route::Folder | Route::None => {}
+                }
+                if !gone && h.what.class() != Class::System {
+                    let dir = if h.node.is_some() { h.path.clone() } else { h.path.rsplit_once('\\').map_or(String::new(), |x| format!("{}\\", x.0)) };
+                    if button(ui, t("Åpne mappen", "Open folder"), Look::Quiet).clicked() {
+                        self.open(Place::Folder(dir));
+                    }
+                }
+            });
+        });
+    }
+
+    /// Folders that have grown since the scan before this one.
+    fn growth(&mut self, ui: &mut Ui, tree: &Arc<Tree>) {
+        let Some(old) = self.disk.root.as_ref().and_then(|r| self.disk.before.get(r)) else { return };
+        let mut v: Vec<(i64, u32)> = vec![];
+        for (i, n) in tree.nodes.iter().enumerate().skip(1) {
+            let now = n.bytes as i64;
+            let was = old.get(&tree.path(i as u32).to_string_lossy().to_lowercase()).copied().map_or(0, |b| b as i64);
+            if now - was > 200 * MB as i64 {
+                v.push((now - was, i as u32));
+            }
+        }
+        // Only the innermost folder that explains the growth.
+        let list: Vec<(i64, u32)> = v
+            .iter()
+            .filter(|(d, i)| !v.iter().any(|(d2, j)| *d2 * 10 >= *d * 8 && tree.nodes[*j as usize].parent == *i))
+            .copied()
+            .collect();
+        let mut list = list;
+        list.sort_by_key(|x| std::cmp::Reverse(x.0));
+        if list.is_empty() {
+            return;
+        }
+        ui.add_space(14.0);
+        heading(ui, t("Vokst siden sist", "Grown since last time"));
+        for (d, i) in list.into_iter().take(5) {
+            let p = tree.path(i).to_string_lossy().to_string();
+            let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::click());
+            resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("{p}, {}", delta(d))));
+            fit_text(ui, r.left_center(), r.width() - 100.0, &p, body(14.0), if resp.hovered() { TEXT } else { DIM });
+            text(ui, r.right_center() - vec2(8.0, 0.0), Align2::RIGHT_CENTER, &delta(d), medium(15.0), TEXT);
+            if resp.clicked() {
+                self.disk.at = i;
+            }
+        }
+    }
+
+    fn games_on_disk(&mut self, ui: &mut Ui) {
+        let mut v: Vec<_> = self.games.iter().filter(|g| g.bytes > 0).cloned().collect();
+        if v.is_empty() {
+            return;
+        }
+        v.sort_by_key(|g| std::cmp::Reverse(g.bytes));
+        let now = crate::fmt::unix_now();
+        ui.add_space(24.0);
+        heading(ui, t("Spillene dine etter størrelse", "Your games by size"));
+        note(ui, t("Hul søyle: ikke spilt på et halvt år. Avinstaller i butikken spillet kom fra, ikke ved å slette mappen.", "Hollow bar: not played for half a year. Uninstall in the store the game came from, not by deleting the folder."));
+        ui.add_space(4.0);
+        let max = v[0].bytes.max(1);
+        let w = ui.available_width();
+        for g in v.iter().take(12) {
+            let (r, resp) = ui.allocate_exact_size(vec2(w, 36.0), Sense::hover());
+            let days = g.played.map(|p| now.saturating_sub(p) / 86_400);
+            let played = days.map_or(t("ikke spilt", "not played").to_string(), ago);
+            name(&resp, format!("{}, {}, {played}", g.name, gb(g.bytes)));
+            let exe = g.exe.as_ref().map(|e| e.to_string_lossy().to_string());
+            self.icons.draw(ui, pos2(r.left() + 13.0, r.center().y), exe.as_deref(), &g.name);
+            let lw = (w * 0.30).clamp(110.0, 280.0);
+            fit_text(ui, pos2(r.left() + 36.0, r.center().y), lw - 42.0, &g.name, medium(15.0), TEXT);
+            let rw = 236.0;
+            let bar = Rect::from_min_max(pos2(r.left() + lw, r.center().y - 6.0), pos2(r.right() - rw, r.center().y + 6.0));
+            if bar.width() > 20.0 {
+                // Long unused games are drawn hollow: they are the ones to look at.
+                let b = Rect::from_min_size(bar.min, vec2(bar.width() * (g.bytes as f64 / max as f64) as f32, 12.0));
+                if days.is_none_or(|d| d > 180) {
+                    ui.painter().rect_stroke(b, 1, Stroke::new(1.5, BLOCK), StrokeKind::Inside);
+                } else {
+                    ui.painter().rect_filled(b, 1, BLOCK);
+                }
+            }
+            text(ui, pos2(r.right() - rw + 82.0, r.center().y), Align2::RIGHT_CENTER, &gb(g.bytes), medium(15.0), TEXT);
+            text(ui, pos2(r.right() - 4.0, r.center().y), Align2::RIGHT_CENTER, &played, body(14.0), DIM);
+        }
+    }
+}
+
+/// Folders inside folders, down to what is large enough to read.
+struct Map<'a> {
+    tree: &'a Tree,
+    moved: &'a HashSet<String>,
+    over: Option<egui::Pos2>,
+    hint: Option<String>,
+    /// Folder to step into on a click.
+    target: Option<u32>,
+}
+
+enum Tile<'a> {
+    Dir(u32),
+    File(&'a str),
+    Rest,
+}
+
+impl Map<'_> {
+    fn folder(&mut self, ui: &Ui, at: u32, all: Rect, depth: usize) {
+        let node = &self.tree.nodes[at as usize];
+        let mut v: Vec<(u64, Tile)> = node.children.iter().map(|c| (self.tree.nodes[*c as usize].bytes, Tile::Dir(*c))).collect();
+        v.extend(node.big.iter().map(|b| (b.1, Tile::File(&b.0))));
+        v.sort_by_key(|x| std::cmp::Reverse(x.0));
+        // One tile for everything too small to draw.
+        let min = (node.bytes as f64 * 90.0 / (all.area() as f64).max(1.0)) as u64;
+        v.retain(|x| x.0 > min);
+        v.truncate(80);
+        let rest = node.bytes.saturating_sub(v.iter().map(|x| x.0).sum());
+        if rest > 0 {
+            let i = v.iter().position(|x| x.0 < rest).unwrap_or(v.len());
+            v.insert(i, (rest, Tile::Rest));
+        }
+        let rects = layout(&v.iter().map(|x| x.0 as f64).collect::<Vec<_>>(), R { x: all.left(), y: all.top(), w: all.width(), h: all.height() });
+        for ((bytes, tile), b) in v.iter().zip(rects) {
+            let cell = Rect::from_min_size(pos2(b.x, b.y), vec2(b.w, b.h));
+            if cell.width() > 2.0 && cell.height() > 2.0 {
+                self.tile(ui, *bytes, tile, cell, depth);
+            }
+        }
+    }
+
+    fn tile(&mut self, ui: &Ui, bytes: u64, tile: &Tile, cell: Rect, depth: usize) {
+        let c = cell.shrink(1.0);
+        let hot = self.over.is_some_and(|p| cell.contains(p));
+        let (label, class, node) = match tile {
+            Tile::Dir(i) => {
+                let n = &self.tree.nodes[*i as usize];
+                (n.name.as_str(), n.hit.map(|h| self.tree.hits[h as usize].what.class()), Some((*i, n)))
+            }
+            Tile::File(f) => (*f, None, None),
+            Tile::Rest => (t("Mindre filer", "Smaller files"), None, None),
+        };
+        let gone = node.is_some_and(|(i, _)| !self.moved.is_empty() && self.moved.contains(&*self.tree.path(i).to_string_lossy()));
+        let (fill, ink) = match class {
+            _ if gone => (BASE, DIM),
+            Some(Class::Rebuild) => (BLOCK, INK),
+            Some(Class::System) => (PANEL, DIM),
+            _ if node.is_none() => (PANEL, DIM),
+            _ => (RAISED.lerp_to_gamma(HOVER, (depth as f32 * 0.4).min(1.0)), TEXT),
+        };
+        ui.painter().rect_filled(c, 1, if hot && ink == INK { egui::Color32::WHITE } else { fill });
+        if class == Some(Class::System) || gone {
+            hatch(ui, c, 8.0, Stroke::new(1.0, HOVER));
+        }
+        let room = c.width() > 46.0 && c.height() > 20.0;
+        if room {
+            let size = gb(bytes);
+            let y = c.top() + 12.0;
+            let end = fit_text(ui, pos2(c.left() + 7.0, y), c.width() - 12.0, label, medium(13.5), ink);
+            let soft = if ink == INK { INK } else { DIM };
+            if end + 10.0 + width(ui, &size, body(13.0)) < c.right() - 5.0 {
+                text(ui, pos2(end + 8.0, y), Align2::LEFT_CENTER, &size, body(13.0), soft);
+            } else if c.height() > 40.0 && !node.is_some_and(|n| self.opens(n.1, c, class, depth)) {
+                fit_text(ui, pos2(c.left() + 7.0, y + 17.0), c.width() - 12.0, &size, body(13.0), soft);
+            }
+        }
+        if hot {
+            let mut s = format!("{label}\n{}", gb(bytes));
+            if let Some((i, n)) = node {
+                s += &tf!(", {} filer", ", {} files", count(n.files));
+                if let Some(d) = days_since(n.newest) {
+                    s += &tf!("\nSist endret {}", "\nLast changed {}", ago(d));
+                }
+                if !(n.children.is_empty() && n.big.is_empty()) {
+                    self.target = Some(i);
+                }
+            }
+            self.hint = Some(s);
+        }
+        if let Some((i, n)) = node
+            && self.opens(n, c, class, depth)
+        {
+            self.folder(ui, i, Rect::from_min_max(c.min + vec2(3.0, 24.0), c.max - vec2(3.0, 3.0)), depth + 1);
+        }
+        if hot && node.is_some() && self.target == node.map(|n| n.0) {
+            ui.painter().rect_stroke(c, 1, Stroke::new(1.5, TEXT), StrokeKind::Inside);
+        }
+    }
+
+    /// A recognised folder is one thing. What is inside it does not matter.
+    fn opens(&self, n: &crate::scan::Node, c: Rect, class: Option<Class>, depth: usize) -> bool {
+        class.is_none() && depth < 4 && c.width() > 64.0 && c.height() > 54.0 && !(n.children.is_empty() && n.big.is_empty())
     }
 }

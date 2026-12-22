@@ -1,0 +1,37 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # rust-toolchain.toml decides the version.
+      - run: rustup show active-toolchain || rustup toolchain install
+      - run: cargo clippy --all-targets --locked -- -D warnings
+      - run: cargo test --locked
+      - run: .\tools\package.ps1
+        shell: pwsh
+      # The packed program, unpacked in an empty folder, has to start and measure.
+      - name: Try the ZIP
+        shell: pwsh
+        run: |
+          Expand-Archive (Get-Item dist\*.zip) $env:RUNNER_TEMP\try
+          $p = Start-Process $env:RUNNER_TEMP\try\spillrom.exe -ArgumentList '--measure', "$env:RUNNER_TEMP\m.txt" -Wait -PassThru
+          if ($p.ExitCode) { throw "exit code $($p.ExitCode)" }
+          Get-Content $env:RUNNER_TEMP\m.txt -TotalCount 12
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: spillrom-windows-x64
+          path: dist/
+          if-no-files-found: error

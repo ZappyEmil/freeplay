@@ -1,56 +1,82 @@
+<img src="docs/images/icon.png" width="72" alt="">
+
 # Spillrom
 
-Viser hva som bruker opp PC-en, om det er plass til et spill, og hva som er det minste du må gjøre for å få plass. Skrevet i Rust for Windows 11.
+**Is there room for the game?** Spillrom is a small Windows program that shows whether a game fits on your PC right now, which few apps to close if it does not, and what held you back after you have played.
 
-**Programmet leser bare.** Det sletter ikke filer, avslutter ikke prosesser, tømmer ikke minne og endrer ingen innstillinger. Det ber ikke om administrator og bruker ikke nettverk.
+*Spillrom* is Norwegian for the clearance between two parts, and also reads as "game room". [Norsk versjon](README.no.md)
 
-## Start
+![The game is drawn as a block in your RAM and video memory, with the room to spare measured underneath](docs/images/ready.png)
 
-Dobbeltklikk `dist\spillrom.exe`. Filen er usignert, så Windows kan vise en advarsel hvis den flyttes via nett eller e-post.
+## What it does
 
-| Visning | Svarer på |
+**Before.** Pick a game you have installed. Spillrom draws it as a block in your RAM and video memory. If it sticks out, the fewest apps that make it fit are already marked. You decide, Spillrom asks them to close, and then it measures what that gave.
+
+**During.** Minimise it. Spillrom notices the game and measures once a second. It draws nothing over the game and does not touch it.
+
+**After.** One sentence about what set the limit, and what helps. The measurement replaces the estimate the next time you play.
+
+![A session where video memory was full 41% of the time](docs/images/session.png)
+
+It also finds what fills a disk, and tells what can be made again from what you have to judge yourself.
+
+![A map of the disk, with build files marked](docs/images/disk.png)
+
+The pictures show made-up data. Try the same with `spillrom.exe --demo`.
+
+## Get it
+
+Download the ZIP from the releases page, unpack it and open `spillrom.exe`. There is no installer. 64-bit Windows 11. It should also run on Windows 10 from version 1809, but nobody has tried.
+
+**Windows will probably warn you.** The program is not signed, so SmartScreen does not know it. Do not click past such a warning out of habit: compare the SHA-256 on the release page with `Get-FileHash` first, or [build it yourself](CONTRIBUTING.md).
+
+## What it will not do
+
+| | |
 |---|---|
-| Nå | Hva bruker RAM, skjermminne, reservert minne og disk akkurat nå? |
-| Apper | Hvilke apper står bak? Prosesser er samlet under appen som startet dem |
-| Plass til spill | Er det plass, og hva er det minste jeg må lukke? |
-| Økt | Hva brukte spillet, og hva forstyrret mens jeg spilte? |
-| Disk | Hva fyller disken, hva kan gjenskapes, og hva har vokst siden sist? |
-| Plan | Tiltakene du har valgt, med følge og hvordan de angres. Kun forhåndsvisning |
+| Empty RAM, clean the registry, stop services, raise priorities | Moves the problem or does nothing you can measure |
+| Force an app to close | You could lose work. Spillrom sends the same message as the X on the window, and the app may say no |
+| Delete for good | Folders go to the Recycle Bin, and only build files and package caches it recognises by what lies around them |
+| Show frames per second | Windows requires extra rights for that. Spillrom does not ask for them |
+| Give your PC a score | It cannot be checked |
 
-Tastene 1 til 6 bytter visning.
+## What it touches
 
-En god rutine: start en økt, spill, stopp økten, bruk målingen som behov i *Plass til spill*, og legg forslaget i planen.
+- Two things, each after you confirm: asking an app to close, and moving a build folder to the Recycle Bin. All such code is in [`src/act.rs`](src/act.rs), and a [test](tests/safety.rs) fails if it turns up elsewhere.
+- No network code, no telemetry, no administrator rights.
+- Its own files are in `%LOCALAPPDATA%\Spillrom`: settings, sessions, and folder sizes from disk scans. Delete that folder and the program, and nothing is left.
 
-Rapporter og referanser lagres i `dist\rapporter`, og bare når du trykker på en lagreknapp. De kan inneholde app- og mappenavn.
+## What it costs to run
 
-## Bygg
+Measured on one PC with Windows 11 (8 cores, 32 GB RAM) with the window at its normal size, while another program was rendering. Processor use is counted in cycles, not in Windows' coarse clock ticks:
 
-Verktøyene ligger i `.toolchain\` i denne mappen. Ingenting er installert globalt.
+| | Spillrom 0.2 | 0.1 prototype |
+|---|---|---|
+| Working set | 37 MB | 113 MB |
+| Video memory | 0 MB | 99 MB |
+| Processor, window visible | about 1% of one thread | about 1% |
+| Processor, minimised | 0.3% of one thread | 0.8% |
+| Program file | 6.0 MB | 12.7 MB |
+
+Reading the folder lists of a 218 GB system disk took about 2 seconds with a warm file cache. The first time takes longer.
+
+## How sure is it?
+
+Solid blocks are measured. Hatched blocks with `≈` are estimates. What Windows does not reveal is named as unknown. [How it measures](docs/how-it-measures.md) lists the sources, the limits and the known weaknesses.
+
+## Build it
 
 ```powershell
-.\bygg.ps1          # bygger dist\spillrom.exe
-.\bygg.ps1 test     # kjører testene
+git clone https://github.com/ZappyEmil/spillrom
+cd spillrom
+.\tools\setup.ps1   # only if you do not have Rust. Stays inside this folder
+.\build.ps1
 ```
 
-`target\` og `.toolchain\` kan slettes når som helst. Programmet virker uten dem, men `.toolchain\` må hentes på nytt for å bygge.
+More in [CONTRIBUTING.md](CONTRIBUTING.md).
 
-## Slik skal tallene leses
+## Licence
 
-- **RAM per app** er minnet appen bruker alene. Delt minne ligger i «Uten kjent eier».
-- **Filbuffer** er ledig minne i praksis. Windows gir det fra seg ved behov, derfor finnes det ingen knapp for å tømme det.
-- **Reservert minne** er det programmene har fått løfte om fra RAM og sidefil samlet. Blir det fullt, krasjer programmer selv om RAM ser ledig ut.
-- **VRAM per app** kan telle samme minne to ganger når apper deler det. Søylen skaleres da til totalen.
-- **Gevinster** i planen er anslag. Apper kan starte seg selv igjen, og lukket minne kan bli brukt av andre.
+Not decided yet. Until a `LICENSE` file is here, the source may be read, but not reused. Libraries and typeface: [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt).
 
-## Begrensninger
-
-- Noen mapper kan ikke leses uten administrator. De vises som «Ikke lesbart».
-- Virtuelle skydisker, som Google Drive, vises ikke. Skyfiler som ikke er lastet ned, telles ikke som brukt plass.
-- Programmet måler ikke bilder per sekund og lover ingen ytelsesøkning.
-- Nivåene i *Plass til spill* er grove utgangspunkt, ikke krav fra bestemte spill.
-
-## Ikke verifisert
-
-- Bruk mens et ekte spill kjører. Økt er testet med oppdiktede data og med korte målinger uten spill.
-- Fullt skann av E:.
-- Andre PC-er, skjermkort, flere skjermer og andre skaleringer enn på denne maskinen.
+Spillrom is not connected to Microsoft, Valve, Epic Games or any other company whose names appear in it.

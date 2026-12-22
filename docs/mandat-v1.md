@@ -77,7 +77,7 @@ Vurderingen bygger på dokumentasjon og erfaring, ikke egne ytelsestester.
 
 ## Verktøykjede
 
-PC-en hadde verken `cargo`, `rustc`, brukbar C-linker eller Windows SDK. Emil godkjente 22. desember 2026 en portabel løsning i prosjektmappen: Rust 1.100.1 `gnullvm` og llvm-mingw 20261215, begge kontrollert mot SHA-256. Ingen admin, PATH, register eller Visual Studio. Den tar 1,8 GB og fjernes ved å slette `.toolchain/`.
+PC-en hadde verken `cargo`, `rustc`, brukbar C-linker eller Windows SDK. Løsningen ble en portabel verktøykjede i prosjektmappen: Rust 1.100.1 `gnullvm` og llvm-mingw 20261215, begge kontrollert mot SHA-256. Ingen admin, PATH, register eller Visual Studio. Den tar 1,8 GB og fjernes ved å slette `.toolchain/`.
 
 Konseptbilder ble ikke laget. Designet ble i stedet prøvd ut direkte i appen og rettet etter skjermbilder.
 

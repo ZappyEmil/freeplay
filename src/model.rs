@@ -1,19 +1,18 @@
-//! Gjør rå prosesser om til apper, og målinger om til et regnskap som går opp.
+//! Turns processes into apps, and measurements into ledgers that always add up.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::time::Instant;
 
+use crate::i18n::t;
 use crate::sys::{Gpu, Mem, Raw, RawProc, Volume};
-
-pub const GB: f64 = 1024.0 * 1024.0 * 1024.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Kind {
-    /// Startet av brukeren i egen økt.
+    /// Started by or for the user.
     App,
-    /// Tredjeparts bakgrunnstjeneste.
+    /// Third-party background service.
     Service,
-    /// Windows, drivere og prosesser vi ikke kan identifisere.
+    /// Windows, drivers and processes we cannot identify.
     System,
 }
 
@@ -32,33 +31,39 @@ pub struct Proc {
 
 #[derive(Clone, Debug)]
 pub struct Family {
-    /// Navnet på den øverste kjørbare filen, i små bokstaver.
+    /// File name of the topmost program, in lower case.
     pub key: String,
+    /// Where that program lives.
+    pub path: Option<String>,
+    /// Has a window the user can close.
+    pub windowed: bool,
+    /// On the list of programs that start with Windows.
+    pub startup: bool,
     pub name: String,
     pub kind: Kind,
     pub procs: Vec<Proc>,
     pub ram: u64,
     pub commit: u64,
     pub vram: u64,
-    /// Prosent av hele prosessoren.
+    /// Percent of the whole processor.
     pub cpu: f32,
     pub gpu: f32,
-    /// Byte lest og skrevet per sekund.
+    /// Bytes read and written per second.
     pub io: f64,
 }
 
 impl Family {
-    /// Apper der ulagret arbeid er sannsynlig, eller som driver en utviklingsøkt.
+    /// Apps likely to hold unsaved work, or to be running a job.
     pub fn is_work(&self) -> bool {
         const WORK: &[&str] = &[
             "orca", "chatgpt", "claude", "codex", "code", "devenv", "rider64", "blender", "unrealeditor",
             "robloxstudiobeta", "godot", "photoshop", "winword", "excel", "powerpnt", "notepad",
-            "windowsterminal", "powershell", "pwsh", "cmd", "node", "python", "obs64",
+            "windowsterminal", "powershell", "pwsh", "cmd", "node", "python", "obs64", "audacity", "resolve",
         ];
         WORK.iter().any(|w| self.key.trim_end_matches(".exe") == *w || self.key.starts_with(&format!("{w}_")))
     }
 
-    /// Kan stå i en plan. Windows-skall og tjenester foreslås aldri.
+    /// Windows itself and services are never suggested.
     pub fn closable(&self) -> bool {
         self.kind == Kind::App && self.key != "spillrom.exe"
     }
@@ -72,9 +77,9 @@ pub struct Ledger {
     pub windows: u64,
     pub kernel: u64,
     pub modified: u64,
-    /// I bruk, men ikke knyttet til noe vi kan lese.
+    /// In use, but not tied to anything we can read.
     pub unexplained: u64,
-    /// Filbuffer som Windows frigir straks noen trenger plassen.
+    /// File cache that Windows hands over the moment someone needs the space.
     pub cache: u64,
     pub free: u64,
 }
@@ -99,6 +104,9 @@ pub struct Snapshot {
     pub commit: Ledger,
     pub vram: Ledger,
     pub foreground: Option<String>,
+    pub front_path: Option<String>,
+    /// Busiest thread of the program in front, in percent of one core.
+    pub front_thread: f32,
     pub proc_count: usize,
     pub no_path: usize,
     pub missing: Vec<&'static str>,
@@ -114,19 +122,19 @@ fn dir_of(p: &str) -> &str {
     p.rfind('\\').map_or("", |i| &p[..i])
 }
 
-/// Hjelpere som nesten alltid kjører på vegne av den som startet dem.
+/// Helpers that nearly always run on behalf of whoever started them.
 const HELPERS: &[&str] = &[
     "node.exe", "conhost.exe", "openconsole.exe", "cmd.exe", "powershell.exe", "pwsh.exe", "bash.exe",
     "sh.exe", "git.exe", "python.exe", "pythonw.exe", "uv.exe", "bun.exe", "deno.exe", "rg.exe",
     "msedgewebview2.exe", "crashpad_handler.exe", "claude.exe", "codex.exe", "npm.exe", "cargo.exe",
     "rustc.exe", "esbuild.exe", "winpty-agent.exe",
 ];
-/// Skall og verter som ikke eier det de starter.
+/// Shells and hosts that do not own what they start.
 const SHELLS: &[&str] = &[
     "explorer.exe", "services.exe", "svchost.exe", "wininit.exe", "winlogon.exe", "userinit.exe",
     "sihost.exe", "taskhostw.exe", "runtimebroker.exe", "smss.exe", "system",
 ];
-/// Windows-prosesser i brukerens økt.
+/// Windows processes in the user's session.
 const WINDOWS_USER: &[&str] = &[
     "explorer.exe", "dwm.exe", "csrss.exe", "winlogon.exe", "sihost.exe", "ctfmon.exe",
     "fontdrvhost.exe", "system", "registry", "memory compression", "secure system", "smss.exe",
@@ -145,7 +153,7 @@ fn inherits(child: &RawProc, parent: &RawProc) -> bool {
         (Some(a), Some(b)) => {
             let (a, b) = (a.to_ascii_lowercase(), b.to_ascii_lowercase());
             let root = dir_of(&b);
-            // System32 er ikke en installasjonsmappe, og spill under Steam er egne apper.
+            // System32 is not an install folder, and games under Steam are their own apps.
             !root.contains("\\windows\\")
                 && !root.ends_with("\\windows")
                 && !a.contains("\\steamapps\\common\\")
@@ -156,7 +164,7 @@ fn inherits(child: &RawProc, parent: &RawProc) -> bool {
 }
 
 fn is_windows_path(low: &str) -> bool {
-    // Både C:\Windows\... og \Device\HarddiskVolume3\Windows\...
+    // Both C:\Windows\... and \Device\HarddiskVolume3\Windows\...
     low.contains(":\\windows\\")
         || low.strip_prefix("\\device\\").and_then(|r| r.split_once('\\')).is_some_and(|(_, r)| r.starts_with("windows\\"))
 }
@@ -165,7 +173,7 @@ fn kind_of(p: &RawProc) -> Kind {
     let n = p.name.to_ascii_lowercase();
     let path = p.path.as_deref().unwrap_or("").to_ascii_lowercase();
     if WINDOWS_USER.contains(&n.as_str()) || is_windows_path(&path) {
-        // Verktøy brukeren selv har startet fra Windows-mappen er fortsatt apper.
+        // Tools the user started from the Windows folder are still apps.
         let user_tool = ["notepad.exe", "cmd.exe", "powershell.exe", "mspaint.exe", "taskmgr.exe"];
         return if p.session != 0 && user_tool.contains(&n.as_str()) { Kind::App } else { Kind::System };
     }
@@ -178,34 +186,40 @@ fn kind_of(p: &RawProc) -> Kind {
     if p.session == 0 { Kind::Service } else { Kind::App }
 }
 
-fn pretty(name: &str) -> String {
-    let low = name.to_ascii_lowercase();
+/// Names people use, for programs that call themselves something else.
+pub fn known(low: &str) -> Option<&'static str> {
     let known = [
-        ("steamwebhelper.exe", "Steam (nettvisning)"), ("steam.exe", "Steam"),
+        ("steamwebhelper.exe", t("Steam (nettvisning)", "Steam (web)")), ("steam.exe", "Steam"),
         ("chrome.exe", "Chrome"), ("msedge.exe", "Edge"), ("msedgewebview2.exe", "Edge WebView"),
-        ("explorer.exe", "Utforsker og skrivebord"), ("dwm.exe", "Skrivebordsvinduer (dwm)"),
-        ("svchost.exe", "Windows-tjenester"), ("msmpeng.exe", "Microsoft Defender"),
-        ("overwolfbrowser.exe", "Overwolf (nettvisning)"), ("corsaircpuidservice.exe", "Corsair CPU-ID"),
-        ("searchhost.exe", "Windows-søk"), ("windowsterminal.exe", "Windows Terminal"),
-        ("epicgameslauncher.exe", "Epic Games Launcher"), ("system", "Windows-kjernen"),
-        ("snippingtool.exe", "Utklippsverktøy"), ("robloxstudiobeta.exe", "Roblox Studio"),
-        ("memory compression", "Komprimert minne"), ("code.exe", "VS Code"),
+        ("explorer.exe", t("Utforsker og skrivebord", "Explorer and desktop")), ("dwm.exe", t("Skrivebordsvinduer (dwm)", "Desktop windows (dwm)")),
+        ("svchost.exe", t("Windows-tjenester", "Windows services")), ("msmpeng.exe", "Microsoft Defender"),
+        ("overwolfbrowser.exe", t("Overwolf (nettvisning)", "Overwolf (web)")), ("corsaircpuidservice.exe", "Corsair CPU-ID"),
+        ("searchhost.exe", t("Windows-søk", "Windows Search")), ("windowsterminal.exe", "Windows Terminal"),
+        ("epicgameslauncher.exe", "Epic Games Launcher"), ("system", t("Windows-kjernen", "Windows kernel")),
+        ("snippingtool.exe", t("Utklippsverktøy", "Snipping Tool")), ("robloxstudiobeta.exe", "Roblox Studio"),
+        ("discord.exe", "Discord"), ("spotify.exe", "Spotify"), ("obs64.exe", "OBS Studio"), ("firefox.exe", "Firefox"),
+        ("memory compression", t("Komprimert minne", "Compressed memory")), ("code.exe", "VS Code"),
         ("icue.exe", "Corsair iCUE"), ("googledrivefs.exe", "Google Drive"),
         ("robloxplayerbeta.exe", "Roblox"), ("lghub_agent.exe", "Logitech G HUB"),
-        ("tailscaled.exe", "Tailscale"), ("wmiprvse.exe", "WMI (målinger)"),
-        ("searchindexer.exe", "Søkeindeksering"), ("onedrive.sync.service.exe", "OneDrive (synk)"),
-        ("registry", "Registeret"), ("node.exe", "Node.js"), ("claude.exe", "Claude"),
-        ("codex.exe", "Codex"), ("llama-server.exe", "Lokal KI (llama)"),
+        ("tailscaled.exe", "Tailscale"), ("wmiprvse.exe", t("WMI (målinger)", "WMI (measurements)")),
+        ("searchindexer.exe", t("Søkeindeksering", "Search indexing")), ("onedrive.sync.service.exe", t("OneDrive (synk)", "OneDrive (sync)")),
+        ("registry", t("Registeret", "Registry")), ("node.exe", "Node.js"), ("wallpaper64.exe", "Wallpaper Engine"), ("wallpaper32.exe", "Wallpaper Engine"), ("ms-teams.exe", "Microsoft Teams"), ("claude.exe", "Claude"),
+        ("codex.exe", "Codex"), ("llama-server.exe", t("Lokal KI (llama)", "Local AI (llama)")),
     ];
-    if let Some((_, n)) = known.iter().find(|k| k.0 == low) {
-        return (*n).into();
+    known.iter().find(|k| k.0 == low).map(|k| k.1)
+}
+
+pub fn pretty(name: &str) -> String {
+    let low = name.to_ascii_lowercase();
+    if let Some(n) = known(&low) {
+        return n.into();
     }
     let stem = if low.ends_with(".exe") { &name[..name.len() - 4] } else { name };
     let mut c = stem.chars();
     c.next().map_or(String::new(), |f| f.to_uppercase().collect::<String>() + c.as_str())
 }
 
-/// Finner den øverste prosessen hver prosess hører til.
+/// Finds the topmost process each process belongs to.
 fn roots(procs: &[RawProc]) -> Vec<usize> {
     let by_pid: HashMap<u32, usize> = procs.iter().enumerate().map(|(i, p)| (p.pid, i)).collect();
     (0..procs.len())
@@ -223,7 +237,7 @@ fn roots(procs: &[RawProc]) -> Vec<usize> {
         .collect()
 }
 
-pub fn families(procs: &[RawProc], prev: Option<(&[RawProc], f64)>, cpus: usize) -> Vec<Family> {
+pub fn families(procs: &[RawProc], prev: Option<(&[RawProc], f64)>, cpus: usize, windowed: &HashSet<u32>, startup: &BTreeSet<String>) -> Vec<Family> {
     let old: HashMap<(u32, i64), &RawProc> =
         prev.map(|(p, _)| p.iter().map(|x| ((x.pid, x.created), x)).collect()).unwrap_or_default();
     let secs = prev.map_or(1.0, |p| p.1.max(0.05));
@@ -237,8 +251,14 @@ pub fn families(procs: &[RawProc], prev: Option<(&[RawProc], f64)>, cpus: usize)
         });
         let io = before.map_or(0.0, |b| p.io_bytes.saturating_sub(b.io_bytes) as f64 / secs);
         let f = map.entry(key.clone()).or_insert_with(|| Family {
-            name: pretty(&r.name),
+            name: match &r.title {
+                Some(t) if known(&key).is_none() => t.clone(),
+                _ => pretty(&r.name),
+            },
             key,
+            path: r.path.clone(),
+            windowed: false,
+            startup: false,
             kind: kind_of(r),
             procs: vec![],
             ram: 0,
@@ -248,6 +268,8 @@ pub fn families(procs: &[RawProc], prev: Option<(&[RawProc], f64)>, cpus: usize)
             gpu: 0.0,
             io: 0.0,
         });
+        f.windowed |= windowed.contains(&p.pid);
+        f.startup |= p.path.as_ref().is_some_and(|p| startup.contains(&p.to_lowercase()));
         f.ram += p.private_ws;
         f.commit += p.commit;
         f.vram += p.vram;
@@ -279,7 +301,7 @@ fn ledgers(m: &Mem, gpu: Option<&Gpu>, fams: &[Family]) -> (Ledger, Ledger, Ledg
         fams.iter().filter(|f| f.kind == k).map(get).sum()
     };
     let fill = |mut l: Ledger, used: u64| {
-        // Tellerne leses ikke i samme øyeblikk. Summen skal likevel aldri overstige det som er i bruk.
+        // The counters are not read in the same instant. The sum must still never exceed what is in use.
         let mut left = used;
         for part in [&mut l.apps, &mut l.services, &mut l.windows, &mut l.kernel, &mut l.modified] {
             *part = (*part).min(left);
@@ -320,7 +342,7 @@ fn ledgers(m: &Mem, gpu: Option<&Gpu>, fams: &[Family]) -> (Ledger, Ledger, Ledg
         let used = g.used.min(g.total);
         let parts = [Kind::App, Kind::Service, Kind::System].map(|k| by(k, |f| f.vram));
         let sum: u64 = parts.iter().sum();
-        // Delte flater kan telles hos flere prosesser. Da skaleres postene ned til det kortet melder.
+        // Shared surfaces can be counted in several processes. Scale down to what the card reports.
         let scale = if sum > used { used as f64 / sum as f64 } else { 1.0 };
         fill(
             Ledger {
@@ -337,9 +359,9 @@ fn ledgers(m: &Mem, gpu: Option<&Gpu>, fams: &[Family]) -> (Ledger, Ledger, Ledg
     (ram, commit, vram)
 }
 
-pub fn build(raw: &Raw, prev: Option<&Raw>) -> Snapshot {
+pub fn build(raw: &Raw, prev: Option<&Raw>, startup: &BTreeSet<String>) -> Snapshot {
     let secs = prev.map(|p| raw.at.duration_since(p.at).as_secs_f64());
-    let fams = families(&raw.procs, prev.zip(secs).map(|(p, s)| (&p.procs[..], s)), raw.cores.len());
+    let fams = families(&raw.procs, prev.zip(secs).map(|(p, s)| (&p.procs[..], s)), raw.cores.len(), &raw.windowed, startup);
     let (ram, commit, vram) = ledgers(&raw.mem, raw.gpu.as_ref(), &fams);
     let foreground = fams
         .iter()
@@ -359,132 +381,22 @@ pub fn build(raw: &Raw, prev: Option<&Raw>) -> Snapshot {
         commit,
         vram,
         foreground,
+        front_path: raw.procs.iter().find(|p| p.pid == raw.foreground).and_then(|p| p.path.clone()),
+        front_thread: raw.front_thread,
         missing: raw.missing.clone(),
     }
 }
 
-/// Ett punkt i den korte historikken bak «Nå».
-#[derive(Clone, Copy, Debug, Default)]
-pub struct Point {
-    pub cpu: f32,
-    pub core: f32,
-    pub gpu: f32,
-    pub pages: f64,
-}
+/// A dedicated card has its own memory to run out of. An integrated one shares RAM.
+impl Snapshot {
+    pub fn own_vram(&self) -> Option<&Gpu> {
+        self.gpu.as_ref().filter(|g| !g.integrated && g.total > 0)
+    }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Level {
-    Info,
-    Watch,
-    Pressed,
-}
-
-#[derive(Clone, Debug)]
-pub struct Finding {
-    pub level: Level,
-    pub title: String,
-    pub detail: String,
-}
-
-/// Snitt over de siste punktene, så ett enkelt hopp ikke blir til en diagnose.
-fn avg(h: &VecDeque<Point>, get: fn(&Point) -> f64) -> f64 {
-    let n = h.len().min(8);
-    if n < 4 {
-        return 0.0;
+    /// Apps that start with Windows and are running now: how many, and what they hold.
+    pub fn startup_cost(&self) -> (Vec<&Family>, u64, u64) {
+        let v: Vec<&Family> = self.families.iter().filter(|f| f.startup && f.closable()).collect();
+        let (ram, vram) = (v.iter().map(|f| f.ram).sum(), v.iter().map(|f| f.vram).sum());
+        (v, ram, vram)
     }
-    h.iter().rev().take(n).map(get).sum::<f64>() / n as f64
-}
-
-pub fn diagnose(s: &Snapshot, h: &VecDeque<Point>) -> Vec<Finding> {
-    use crate::fmt::{gb, pct};
-    let mut out = vec![];
-    let mut add = |level, title: String, detail: String| out.push(Finding { level, title, detail });
-    let share = |a: u64, b: u64| if b == 0 { 0.0 } else { a as f64 / b as f64 };
-
-    let avail = share(s.mem.available, s.mem.total);
-    let pages = avg(h, |p| p.pages);
-    if s.mem.total > 0 && avail < 0.10 {
-        let level = if pages > 300.0 || avail < 0.05 { Level::Pressed } else { Level::Watch };
-        add(
-            level,
-            format!("Minnet er nesten fullt: {} ledig", gb(s.mem.available)),
-            if pages > 300.0 {
-                format!("Windows henter {pages:.0} sider i sekundet fra disk. Det merkes som hakking.")
-            } else {
-                "Windows henter foreløpig lite fra disk, så det merkes trolig ikke ennå.".into()
-            },
-        );
-    }
-    let commit = share(s.mem.commit, s.mem.commit_limit);
-    if commit > 0.85 {
-        add(
-            if commit > 0.95 { Level::Pressed } else { Level::Watch },
-            format!("Reservert minne er {} av taket", pct(commit)),
-            "Når taket nås, får programmer nei til mer minne og kan krasje, selv med ledig RAM.".into(),
-        );
-    } else if s.mem.commit > s.mem.total && s.mem.total > 0 {
-        add(
-            Level::Info,
-            format!("Programmer har reservert {}, mer enn du har RAM", gb(s.mem.commit)),
-            "Det er normalt så lenge de ikke bruker alt samtidig. Sidefilen dekker resten.".into(),
-        );
-    }
-    if let Some(g) = &s.gpu {
-        let v = share(g.used, g.total);
-        if v > 0.80 {
-            add(
-                if v > 0.93 { Level::Pressed } else { Level::Watch },
-                format!("Skjermminnet er {} fullt", pct(v)),
-                "Når det går tomt, flyttes teksturer til vanlig RAM. Da faller bildeflyten brått.".into(),
-            );
-        }
-        if avg(h, |p| p.gpu as f64) > 95.0 {
-            add(
-                Level::Info,
-                "Skjermkortet jobber for fullt".into(),
-                "I et spill er dette ønsket. Utenfor spill er det verdt å se hvem som bruker det.".into(),
-            );
-        }
-    }
-    let (cpu, core) = (avg(h, |p| p.cpu as f64), avg(h, |p| p.core as f64));
-    if cpu > 85.0 {
-        add(
-            Level::Pressed,
-            format!("Prosessoren er {cpu:.0} % opptatt"),
-            "Alle kjerner har mye å gjøre. Se hvem som bruker mest under Apper.".into(),
-        );
-    } else if core > 95.0 {
-        add(
-            Level::Watch,
-            "Én prosessorkjerne er full".into(),
-            format!("Samlet bruk er bare {cpu:.0} %, men et program som venter på én tråd går ikke fortere."),
-        );
-    }
-    for f in &s.families {
-        let one_core = 100.0 / s.cores.len().max(1) as f32;
-        if f.cpu > one_core * 1.5 && s.foreground.as_deref() != Some(&f.key) && f.key != "spillrom.exe" {
-            add(
-                Level::Info,
-                format!("{} jobber i bakgrunnen", f.name),
-                format!("Bruker nå tilsvarende {} kjerner.", crate::fmt::dec((f.cpu / one_core) as f64, 1)),
-            );
-        }
-    }
-    for v in &s.volumes {
-        let free = share(v.free, v.total);
-        // Små systempartisjoner uten egen bruk er ikke interessante.
-        if v.total < 20 * GB as u64 {
-            continue;
-        }
-        if free < 0.15 {
-            let level = if free < 0.05 || v.free < 10 * GB as u64 { Level::Pressed } else { Level::Watch };
-            add(
-                level,
-                format!("{}: har {} ledig", v.letter, gb(v.free)),
-                format!("Det er {} av disken. Spilloppdateringer trenger ofte plass til både ny og gammel versjon.", pct(free)),
-            );
-        }
-    }
-    out.sort_by_key(|f| std::cmp::Reverse(f.level));
-    out
 }

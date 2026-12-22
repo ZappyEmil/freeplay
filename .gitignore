@@ -1,6 +1,7 @@
 /target
 /.toolchain
-/bilder
 /dist
+/arkiv
+/bilder
 /rapporter
 /testdata
