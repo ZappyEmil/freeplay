@@ -7,7 +7,7 @@ First version meant for others.
 **New**
 - Pick an installed game (Steam, Epic, GOG, Xbox, Riot, Roblox, or add your own) and see it as a block in RAM and video memory
 - Suggests the fewest apps to close, spares those that may hold unsaved work, and never suggests the store the game needs
-- Can ask apps to close and measures what it gave. Can move build files and package caches to the Recycle Bin. Both only after you confirm
+- Can ask apps to close and measures what it gave. Can move build files and package caches to the Recycle Bin. Both only after you confirm. Refuses when Windows does not say whether the drive has a Recycle Bin
 - Notices games by itself and says afterwards what held them back. The measurement replaces the estimate
 - English and Norwegian, keyboard and screen reader
 

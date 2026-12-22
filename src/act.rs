@@ -16,7 +16,7 @@ use windows::Win32::UI::Shell::{
 use windows::core::HSTRING;
 use windows_sys::Win32::Foundation::GetLastError;
 use windows_sys::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_REPARSE_POINT, GetVolumeNameForVolumeMountPointW};
-use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
+use windows_sys::Win32::System::Registry::{HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RegGetValueW};
 use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{PostMessageW, SW_SHOWNORMAL, WM_CLOSE};
 
@@ -80,7 +80,8 @@ impl Hands {
 
     /// Blocks while Windows works. Call from a thread of its own.
     pub fn recycle(&self, path: &str, bytes: u64) -> Result<(), String> {
-        check_recycle(path, bytes)?;
+        let room = if matches!(self, Hands::Real) { bin_room(path) } else { Some(u64::MAX) };
+        check_recycle(path, bytes, room)?;
         if let Hands::Pretend(log, _) = self {
             log.lock().unwrap().push(format!("recycle {path}"));
             return Ok(());
@@ -141,8 +142,8 @@ fn tf_fail(e: &str) -> String {
 }
 
 /// Everything that must hold before a folder is moved. Looked up again at the last moment, because
-/// the disk may have changed since the scan.
-pub fn check_recycle(path: &str, bytes: u64) -> Result<(), String> {
+/// the disk may have changed since the scan. `room` is what the Recycle Bin takes, if Windows tells.
+pub fn check_recycle(path: &str, bytes: u64, room: Option<u64>) -> Result<(), String> {
     use std::os::windows::fs::MetadataExt;
     let p = Path::new(path);
     let no = |a, b| Err(String::from(t(a, b)));
@@ -159,16 +160,21 @@ pub fn check_recycle(path: &str, bytes: u64) -> Result<(), String> {
     if rebuildable(p).is_none_or(|k| k.class() != Class::Rebuild) {
         return no("Freeplay kjenner ikke lenger igjen mappen som noe som kan gjenskapes.", "Freeplay no longer recognises the folder as something that can be rebuilt.");
     }
-    match bin_room(path) {
-        Some(room) if room < bytes => no(
+    match room {
+        Some(room) if room >= bytes => Ok(()),
+        Some(_) => no(
             "Mappen er større enn papirkurven, så Windows ville slettet den for godt. Slett den selv hvis du er sikker.",
             "The folder is larger than the Recycle Bin, so Windows would delete it for good. Delete it yourself if you are sure.",
         ),
-        _ => Ok(()),
+        // Drives without a Recycle Bin end up here. There, deleting is for good.
+        None => no(
+            "Windows oppgir ikke hvor mye papirkurven tar på denne disken, så mappen kan bli slettet for godt. Slett den selv hvis du er sikker.",
+            "Windows does not say how much the Recycle Bin takes on this drive, so the folder could be deleted for good. Delete it yourself if you are sure.",
+        ),
     }
 }
 
-/// How much the Recycle Bin on this drive takes. Zero when the user has turned it off.
+/// How much the Recycle Bin on this drive takes. Zero when the user or a policy has turned it off.
 fn bin_room(path: &str) -> Option<u64> {
     let root: String = path.chars().take(3).collect();
     let mut b = [0u16; 64];
@@ -178,15 +184,17 @@ fn bin_room(path: &str) -> Option<u64> {
     let name = from_wide(&b);
     let id = &name[name.find('{')?..=name.find('}')?];
     let key = format!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\BitBucket\Volume\{id}");
-    let get = |v: &str| {
+    let read = |root: HKEY, key: &str, v: &str| {
         let (mut d, mut n) = (0u32, 4u32);
         let r = unsafe {
-            RegGetValueW(HKEY_CURRENT_USER, wide(&key).as_ptr(), wide(v).as_ptr(), RRF_RT_REG_DWORD, std::ptr::null_mut(), (&raw mut d).cast(), &mut n)
+            RegGetValueW(root, wide(key).as_ptr(), wide(v).as_ptr(), RRF_RT_REG_DWORD, std::ptr::null_mut(), (&raw mut d).cast(), &mut n)
         };
         (r == 0).then_some(d)
     };
-    if get("NukeOnDelete") == Some(1) {
+    let policy = r"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer";
+    let off = |root| read(root, policy, "NoRecycleFiles").is_some_and(|v| v != 0);
+    if off(HKEY_CURRENT_USER) || off(HKEY_LOCAL_MACHINE) || read(HKEY_CURRENT_USER, &key, "NukeOnDelete").is_some_and(|v| v != 0) {
         return Some(0);
     }
-    Some((get("MaxCapacity")? as u64) << 20)
+    Some((read(HKEY_CURRENT_USER, &key, "MaxCapacity")? as u64) << 20)
 }

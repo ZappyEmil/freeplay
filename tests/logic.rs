@@ -355,11 +355,13 @@ fn only_known_build_folders_can_be_recycled() {
     std::fs::write(d.join("app/Cargo.toml"), "").unwrap();
     std::fs::write(d.join("app/target/CACHEDIR.TAG"), "Signature: 8a477f597d28d172789f06886806bc55").unwrap();
     std::fs::write(d.join("app/target/debug/x.bin"), [0; 2000]).unwrap();
-    assert_eq!(check_recycle(&p("app/target"), 2000), Ok(()));
+    let room = Some(2000);
+    assert_eq!(check_recycle(&p("app/target"), 2000, room), Ok(()));
     for bad in [p("photos/target"), p("app"), p("gone"), "C:\\".into(), r"C:\Windows\System32".into(), "target".into(), format!(r"{}\..\target", p("app/target"))] {
-        assert!(check_recycle(&bad, 10).is_err(), "{bad}");
+        assert!(check_recycle(&bad, 10, room).is_err(), "{bad}");
     }
-    assert!(check_recycle(&p("app/target"), 1 << 50).is_err(), "larger than the Recycle Bin");
+    assert!(check_recycle(&p("app/target"), 2001, room).is_err(), "larger than the Recycle Bin");
+    assert!(check_recycle(&p("app/target"), 0, None).is_err(), "nobody knows whether there is a Recycle Bin");
     let h = Hands::pretend();
     h.recycle(&p("app/target"), 2000).unwrap();
     assert!(d.join("app/target/debug/x.bin").exists(), "pretending touches nothing");
