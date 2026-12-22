@@ -46,3 +46,7 @@ After changing a dependency, run `node tools/notices.js`. After changing the ver
 ## Report a problem
 
 Include the Freeplay version, the Windows version and the graphics card. `freeplay.exe --measure out.txt` writes one measurement as text. **It lists the names of the programs you have open**, so read it before you share it.
+
+## Licence
+
+Unless you say otherwise, what you contribute is licensed as MIT OR Apache-2.0, without further terms.

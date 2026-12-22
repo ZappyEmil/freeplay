@@ -37,4 +37,4 @@ Last ned ZIP-en fra utgivelsessiden, pakk den ut og åpne `freeplay.exe`. Det er
 
 Freeplay har ingen nettverkskode og ingen telemetri. Egne filer ligger i `%LOCALAPPDATA%\Freeplay`. Slett den mappen og programmet, så er alt borte.
 
-[Slik måler det](docs/how-it-measures.md) (engelsk). Lisens er ikke valgt ennå.
+[Slik måler det](docs/how-it-measures.md) (engelsk). Lisens: [MIT](LICENSE-MIT) eller [Apache-2.0](LICENSE-APACHE), etter eget valg.

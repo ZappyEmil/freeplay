@@ -200,7 +200,7 @@ impl App {
 
     fn licence_sheet(&mut self, ui: &mut Ui) -> bool {
         say(ui, t("Lisenser", "Licences"), bold(24.0), TEXT);
-        note(ui, t("Freeplay er bygget med disse.", "Freeplay is built with these."));
+        note(ui, t("Freeplay har åpen kildekode, med lisensen MIT eller Apache-2.0. Det er bygget med disse:", "Freeplay is open source, under MIT or Apache-2.0. It is built with these:"));
         ui.add_space(6.0);
         for part in LICENCES.split("\n\n") {
             say(ui, part.trim(), body(13.0), DIM);

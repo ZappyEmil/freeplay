@@ -77,6 +77,6 @@ More in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Licence
 
-Not decided yet. Until a `LICENSE` file is here, the source may be read, but not reused. Libraries and typeface: [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt).
+[MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), whichever you prefer. Libraries and typeface: [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt).
 
 Freeplay is not connected to Microsoft, Valve, Epic Games or any other company whose names appear in it.

@@ -32,7 +32,7 @@ if (Test-Path $mingw) {
     [IO.File]::AppendAllText("$stage\THIRD-PARTY-NOTICES.txt", "`n$('-' * 60)`n`nmingw-w64 runtime`n`n" + [IO.File]::ReadAllText($mingw), $utf8)
 }
 Copy-Item "$root\docs\zip-readme.txt" "$stage\README.txt"
-if (Test-Path "$root\LICENSE") { Copy-Item "$root\LICENSE" "$stage\LICENSE.txt" }
+foreach ($l in 'LICENSE-MIT', 'LICENSE-APACHE') { Copy-Item "$root\$l" "$stage\$l.txt" }
 $zip = "$dist\$name.zip"
 if (Test-Path $zip) { Remove-Item $zip }
 Compress-Archive "$stage\*" $zip -CompressionLevel Optimal
