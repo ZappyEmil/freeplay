@@ -2,7 +2,7 @@
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
 $version = [regex]::Match((Get-Content "$root\Cargo.toml" -Raw), '(?m)^version = "([^"]+)"').Groups[1].Value
-$cargoHome = if (Test-Path "$root\.toolchain\cargo-home") { "$root\.toolchain\cargo-home" } elseif ($env:CARGO_HOME) { $env:CARGO_HOME } else { "$env:USERPROFILE\.cargo" }
+$cargoHome = if (Test-Path "$root\.toolchain\rust\bin\cargo.exe") { "$root\.toolchain\cargo-home" } elseif ($env:CARGO_HOME) { $env:CARGO_HOME } else { "$env:USERPROFILE\.cargo" }
 
 # Error messages in the libraries carry the path of their source. Without this, the builder's
 # user name ends up in the program. Setting RUSTFLAGS replaces the ones in .cargo\config.toml.
